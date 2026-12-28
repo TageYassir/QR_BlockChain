@@ -3,29 +3,35 @@ import { ethers } from 'ethers';
 const API_BASE =
   import.meta.env.VITE_API_BASE || 'http://127.0.0.1:4000';
 
+export function getToken() {
+  return localStorage.getItem('chainclaim_token') || '';
+}
+
+export function clearLogin() {
+  localStorage.removeItem('chainclaim_token');
+  localStorage.removeItem('chainclaim_address');
+}
+
 export async function loginWithWallet() {
   if (!window.ethereum) {
     throw new Error('MetaMask is not detected');
   }
 
-  const accounts = await window.ethereum.request({
+  const [address] = await window.ethereum.request({
     method: 'eth_requestAccounts',
   });
 
-  const address = accounts?.[0];
-  if (!address) {
-    throw new Error('No wallet account selected');
-  }
+  if (!address) throw new Error('No wallet account selected');
 
   const challengeResponse = await fetch(`${API_BASE}/api/auth/challenge`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ address }),
   });
-
   const challenge = await challengeResponse.json();
+
   if (!challengeResponse.ok) {
-    throw new Error(challenge.error || 'Could not create login challenge');
+    throw new Error(challenge.error || 'Could not start wallet login');
   }
 
   const provider = new ethers.BrowserProvider(window.ethereum);
@@ -41,8 +47,8 @@ export async function loginWithWallet() {
       signature,
     }),
   });
-
   const result = await verifyResponse.json();
+
   if (!verifyResponse.ok) {
     throw new Error(result.error || 'Wallet verification failed');
   }
@@ -51,15 +57,6 @@ export async function loginWithWallet() {
   localStorage.setItem('chainclaim_address', result.address);
 
   return result.address;
-}
-
-export function getToken() {
-  return localStorage.getItem('chainclaim_token') || '';
-}
-
-export function clearLogin() {
-  localStorage.removeItem('chainclaim_token');
-  localStorage.removeItem('chainclaim_address');
 }
 
 export async function privateFetch(path, options = {}) {
@@ -74,9 +71,6 @@ export async function privateFetch(path, options = {}) {
     headers,
   });
 
-  if (response.status === 401) {
-    clearLogin();
-  }
-
+  if (response.status === 401) clearLogin();
   return response;
 }

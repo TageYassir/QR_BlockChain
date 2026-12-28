@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { privateFetch } from '../auth';
 
 export default function HistoryPage({ userAddress, onNavigate }) {
   const [claims, setClaims] = useState([]);
@@ -34,12 +35,9 @@ export default function HistoryPage({ userAddress, onNavigate }) {
       }
       setLoading(true);
       setError('');
-      const API_BASE = import.meta.env.VITE_API_BASE || 'http://127.0.0.1:4000';
       try {
         const addr = String(userAddress || '').trim().toLowerCase();
-        const res = await fetch(`${API_BASE}/api/claims`, {
-          headers: { 'x-user-address': addr }
-        });
+        const res = await privateFetch('/api/claims');
         if (!res.ok) {
           throw new Error(await res.text());
         }
@@ -63,9 +61,7 @@ export default function HistoryPage({ userAddress, onNavigate }) {
         setClaims(filtered);
         // load evidences submitted by this wallet (scoped endpoint)
         try {
-          const evRes = await fetch(`${API_BASE}/api/evidences`, {
-            headers: { 'x-user-address': String(userAddress || '').trim().toLowerCase() }
-          });
+          const evRes = await privateFetch('/api/evidences');
           if (evRes.ok) {
             const evBody = await evRes.json();
             setEvidences(evBody.evidences || []);

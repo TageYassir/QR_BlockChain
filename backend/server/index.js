@@ -411,53 +411,62 @@ app.get('/api/evidences', authenticate, async (req, res) => {
   }
 });
 
-app.get('/api/ledger', authenticate, async (req, res) => {
+app.get('/api/ledger', async (req, res) => {
   try {
-    const claimFilter = req.auth.company
-      ? {}
-      : { acceptorAddress: req.auth.address };
+    const db = getDb();
 
-    const claims = await getDb()
-      .collection('claims')
-      .find(claimFilter)
-      .sort({ createdAt: -1 })
-      .toArray();
+    const [claims, evidences] = await Promise.all([
+      db.collection('claims')
+        .find({}, {
+          projection: {
+            caseId: 1,
+            txHash: 1,
+            createdAt: 1,
+          },
+        })
+        .toArray(),
 
-    const claimIds = claims.map((claim) => claim.caseId);
-
-    const evidences = claimIds.length
-      ? await getDb()
-          .collection('evidences')
-          .find({ claimId: { $in: claimIds } })
-          .sort({ createdAt: -1 })
-          .toArray()
-      : [];
+      db.collection('evidences')
+        .find({}, {
+          projection: {
+            evidenceId: 1,
+            txHash: 1,
+            createdAt: 1,
+          },
+        })
+        .toArray(),
+    ]);
 
     const ledger = [
       ...claims.map((claim) => ({
         id: claim.caseId,
         type: 'claim',
-        caseId: claim.caseId,
-        txHash: claim.txHash || '',
-        timestamp: claim.createdAt,
-        photoCount: claim.photos?.length || 0,
+        txHash: /^0x[0-9a-fA-F]{64}$/.test(claim.txHash || '')
+          ? claim.txHash
+          : null,
+        timestamp: claim.createdAt || null,
       })),
       ...evidences.map((evidence) => ({
         id: evidence.evidenceId,
         type: 'evidence',
-        caseId: evidence.claimId,
-        txHash: evidence.txHash || '',
-        timestamp: evidence.createdAt,
-        photoCount: evidence.photos?.length || 0,
+        txHash: /^0x[0-9a-fA-F]{64}$/.test(evidence.txHash || '')
+          ? evidence.txHash
+          : null,
+        timestamp: evidence.createdAt || null,
       })),
-    ].sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+    ].sort(
+      (a, b) =>
+        new Date(b.timestamp || 0).getTime() -
+        new Date(a.timestamp || 0).getTime()
+    );
 
     return res.json({ ok: true, ledger });
   } catch (error) {
-    console.error('Error fetching ledger:', error.message || error);
-    return res
-      .status(503)
-      .json({ ok: false, error: 'Could not read ledger from MongoDB' });
+    console.error('Error fetching public ledger:', error.message || error);
+    return res.status(503).json({
+      ok: false,
+      error: 'Could not load ledger',
+    });
   }
 });
 
