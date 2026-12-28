@@ -57,6 +57,39 @@ async function createContract() {
   return { contract, provider, signer };
 }
 
+async function verifyTransactionReceipt(txHash) {
+  if (!/^0x[0-9a-fA-F]{64}$/.test(String(txHash || ''))) {
+    throw new Error('A valid transaction hash is required');
+  }
+
+  const { provider, contract } = await createContract();
+  const [receipt, network, transaction] = await Promise.all([
+    provider.getTransactionReceipt(txHash),
+    provider.getNetwork(),
+    provider.getTransaction(txHash),
+  ]);
+
+  if (!receipt || Number(receipt.status) !== 1) {
+    throw new Error('Transaction is not confirmed successfully on the configured chain');
+  }
+
+  if (process.env.CHAIN_ID && network.chainId !== BigInt(process.env.CHAIN_ID)) {
+    throw new Error('Configured RPC chain ID does not match CHAIN_ID');
+  }
+  if (
+    !transaction?.to ||
+    transaction.to.toLowerCase() !== String(contract.target).toLowerCase()
+  ) {
+    throw new Error('Transaction does not target the configured contract');
+  }
+
+  return {
+    txHash: receipt.hash || txHash,
+    chainId: network.chainId.toString(),
+    blockNumber: receipt.blockNumber,
+  };
+}
+
 async function submitClaimOnChain({ caseId, policyId, evidenceHash, ipfsCid = '', acceptor }) {
   const { contract, provider, signer } = await createContract();
   // convert evidenceHash (hex or bytes32) to bytes32
@@ -84,7 +117,15 @@ async function submitClaimOnChain({ caseId, policyId, evidenceHash, ipfsCid = ''
   try {
     const tx = await contract.submitClaim(caseId, policyId, evidence, ipfsCid, acceptor);
     const receipt = await tx.wait();
-    return { txHash: receipt.transactionHash, receipt };
+    if (!receipt || Number(receipt.status) !== 1) {
+      throw new Error('Claim transaction did not confirm successfully');
+    }
+    const network = await provider.getNetwork();
+    return {
+      txHash: receipt.hash || receipt.transactionHash,
+      chainId: network.chainId.toString(),
+      receipt,
+    };
   } catch (err) {
     console.error('submitClaimOnChain error:', err && err.message ? err.message : err);
     throw err;
@@ -122,11 +163,26 @@ async function addEvidenceOnChain({ caseId, evidenceId, evidenceHash, ipfsCid = 
   try {
     const tx = await contract.addEvidence(caseId, evidenceId, evidence, ipfsCid, linkedEvidenceId);
     const receipt = await tx.wait();
-    return { txHash: receipt.transactionHash, receipt };
+    if (!receipt || Number(receipt.status) !== 1) {
+      throw new Error('Evidence transaction did not confirm successfully');
+    }
+    const network = await provider.getNetwork();
+    return {
+      txHash: receipt.hash || receipt.transactionHash,
+      chainId: network.chainId.toString(),
+      receipt,
+    };
   } catch (err) {
     console.error('addEvidenceOnChain error:', err && err.message ? err.message : err);
     throw err;
   }
 }
 
-module.exports = { submitClaimOnChain, addEvidenceOnChain, createContract, policyInfo, registerPolicyOnChain };
+module.exports = {
+  submitClaimOnChain,
+  addEvidenceOnChain,
+  createContract,
+  verifyTransactionReceipt,
+  policyInfo,
+  registerPolicyOnChain,
+};

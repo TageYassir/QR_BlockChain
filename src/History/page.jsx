@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { privateFetch } from '../auth';
+import ChainStatus from '../components/ChainStatus';
 
 export default function HistoryPage({ userAddress, onNavigate }) {
   const [claims, setClaims] = useState([]);
@@ -49,6 +50,8 @@ export default function HistoryPage({ userAddress, onNavigate }) {
           category: c.category || (c.metadata && c.metadata.category) || 'unknown',
           policyId: c.policyId || (c.metadata && c.metadata.policyId) || 'N/A',
           status: c.status || 'pending',
+          txHash: c.txHash || '',
+          chainStatus: c.chainStatus || '',
           acceptorAddress: c.acceptorAddress || (c.metadata && c.metadata.acceptorAddress) || '',
           evidenceCount: Number(c.evidenceCount || (Array.isArray(c.evidences) ? c.evidences.length : 0)),
           date: c.createdAt ? new Date(c.createdAt).toISOString().slice(0, 10) : (c.date || ''),
@@ -106,6 +109,7 @@ export default function HistoryPage({ userAddress, onNavigate }) {
                     <div className="font-mono text-sm">Evidence ID: {e.evidenceId}</div>
                     <div className="text-sm text-gray-600">Claim: {e.claimId}</div>
                     <div className="text-sm text-gray-700">{e.comment}</div>
+                    <ChainStatus txHash={e.txHash} chainStatus={e.chainStatus} />
                   </div>
                   <div>
                     <img src={e.qr || `https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(`${window.location.origin}/?evidence=${e.evidenceId}&claim=${e.claimId}`)}`} alt="evidence-qr" className="w-24 h-24" />
@@ -142,6 +146,7 @@ export default function HistoryPage({ userAddress, onNavigate }) {
                 <p className="text-sm text-gray-600"><strong>Policy:</strong> {claim.policyId}</p>
                 <p className="text-sm text-gray-600"><strong>Category:</strong> <span className="capitalize">{claim.category}</span></p>
                 <p className="text-sm text-gray-600"><strong>Status:</strong> <span className="capitalize">{claim.status}</span></p>
+                <ChainStatus txHash={claim.txHash} chainStatus={claim.chainStatus} />
                 <p className="text-xs text-gray-500 break-all"><strong>Acceptor:</strong> {claim.acceptorAddress || 'N/A'}</p>
                 <p className="text-xs text-gray-500">Evidence Linked: {claim.evidenceCount}</p>
                 {claim.location && (

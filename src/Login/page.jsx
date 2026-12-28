@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { loginWithWallet } from '../auth';
 
-export default function LoginPage({ onNavigate, onLogin }) {
+export default function LoginPage({ onNavigate, onLogin, nextPage = 'welcome' }) {
   const [address, setAddress] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -15,7 +15,7 @@ export default function LoginPage({ onNavigate, onLogin }) {
       const verifiedAddress = await loginWithWallet();
       setAddress(verifiedAddress);
       onLogin(verifiedAddress);
-      onNavigate('welcome');
+      onNavigate(nextPage);
     } catch (err) {
       setError(err.message || 'Wallet login failed');
     } finally {

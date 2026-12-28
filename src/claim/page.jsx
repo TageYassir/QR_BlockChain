@@ -3,6 +3,7 @@ import { ethers } from 'ethers';
 import { getContract } from '../eth/contract';
 import { privateFetch } from '../auth';
 import ImageUploader from '../components/ImageUploader';
+import ChainStatus from '../components/ChainStatus';
 
 const MapDisplay = lazy(() => import('../components/MapDisplay'));
 
@@ -16,6 +17,7 @@ export default function ClaimPage({ userAddress, onNavigate }) {
   const [photos, setPhotos] = useState([]); // Array of { file, type: 'paper' | 'id', preview, pins }
   const [status, setStatus] = useState('');
   const [qrCode, setQrCode] = useState('');
+  const [chainInfo, setChainInfo] = useState(null);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -54,6 +56,7 @@ export default function ClaimPage({ userAddress, onNavigate }) {
 
   async function handleSubmit(e) {
     e.preventDefault();
+    setChainInfo(null);
     if (
       !location ||
       !Number.isFinite(location[0]) ||
@@ -142,6 +145,7 @@ export default function ClaimPage({ userAddress, onNavigate }) {
           if (!txHash) {
             throw new Error('The claim confirmed, but no transaction hash was returned.');
           }
+          setChainInfo({ txHash, chainStatus: 'pending' });
 
           const savedResponse = await privateFetch(
             `/api/claims/${encodeURIComponent(caseId)}/tx`,
@@ -159,6 +163,7 @@ export default function ClaimPage({ userAddress, onNavigate }) {
             );
           }
 
+          setChainInfo({ txHash, chainStatus: savedBody.chainStatus });
           setStatus(`Claim published on-chain: ${txHash}`);
         } catch (err) {
           console.warn('MetaMask publish failed', err);
@@ -203,6 +208,11 @@ export default function ClaimPage({ userAddress, onNavigate }) {
   return (
     <div className="w-full max-w-3xl bg-white p-6 md:p-8 rounded-2xl shadow-lg">
       <h2 className="text-2xl font-bold text-gray-800 mb-6 border-b pb-3">Submit Incident Report</h2>
+      <div className="mb-5 rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+        Claim details, comments, locations, and photos are private. Access is
+        limited to the assigned acceptor wallet and approved company wallets.
+        The public ledger shows record references only.
+      </div>
 
       <form onSubmit={handleSubmit} className="space-y-6">
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -300,6 +310,7 @@ export default function ClaimPage({ userAddress, onNavigate }) {
           {status}
         </div>
       )}
+      {chainInfo && <div className="mx-auto mt-3 max-w-3xl"><ChainStatus {...chainInfo} /></div>}
 
       {qrCode && (
         <div className="mt-6 p-6 bg-gray-50 border border-gray-200 rounded-xl shadow-inner text-center">

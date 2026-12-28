@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import ImageUploader from '../components/ImageUploader';
-import { privateFetch } from '../auth';
+import { privateFetch, privateUpload } from '../auth';
 import { getContract } from '../eth/contract';
 import { ethers } from 'ethers';
 import QrImagePicker from '../components/QrImagePicker';
+import ChainStatus from '../components/ChainStatus';
 
 function qrValue(raw, key) {
   const value = String(raw || '').trim();
@@ -37,6 +38,160 @@ export default function EvidenceUploadPage({
   const [qrStatus, setQrStatus] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [uploadPercent, setUploadPercent] = useState(0);
+  const [chainInfo, setChainInfo] = useState(null);
+  const preparedUploadRef = useRef(null);
+  const requestIdRef = useRef('');
+
+  async function submitEvidence(formData, submittedClaimId) {
+    const stableId = requestIdRef.current || window.crypto.randomUUID();
+    requestIdRef.current = stableId;
+    setUploadPercent(0);
+
+    const result = await privateUpload(
+      `/api/claims/${encodeURIComponent(submittedClaimId)}/evidence`,
+      formData,
+      stableId,
+      setUploadPercent
+    );
+
+    if (!result.ok) {
+      if (result.status === 401) {
+        throw new Error('Your session expired. Please sign in with MetaMask again.');
+      }
+      if (result.status === 403) {
+        throw new Error(
+          'This claim can only be updated by its assigned acceptor wallet or an authorized company wallet.'
+        );
+      }
+      const uploadError = new Error(
+        result.body.error || `Upload failed (${result.status})`
+      );
+      uploadError.status = result.status;
+      uploadError.retryable = result.status === 409 || result.status >= 500;
+      throw uploadError;
+    }
+
+    preparedUploadRef.current = null;
+    requestIdRef.current = '';
+    setUploadPercent(0);
+    return result.body;
+  }
+
+  async function retryEvidenceUpload() {
+    if (!preparedUploadRef.current || loading) return;
+    let result = await submitPreparedEvidence(
+      preparedUploadRef.current.formData,
+      preparedUploadRef.current.claimId,
+      preparedUploadRef.current.linkedEvidenceId
+    );
+
+    for (let attempt = 0; result === 'processing' && attempt < 5; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      if (!preparedUploadRef.current) return;
+      result = await submitPreparedEvidence(
+        preparedUploadRef.current.formData,
+        preparedUploadRef.current.claimId,
+        preparedUploadRef.current.linkedEvidenceId
+      );
+    }
+  }
+
+  async function submitPreparedEvidence(formData, submittedClaimId, submittedLinkedEvidenceId) {
+    setLoading(true);
+    setError('');
+    setStatus('Uploading evidence...');
+
+    try {
+      const body = await submitEvidence(formData, submittedClaimId);
+      setStatus(`Evidence saved: ${body.evidenceId}`);
+      setChainInfo({ txHash: '', chainStatus: 'database_only' });
+      setPhotos([]);
+      setComment('');
+      setLinkedEvidenceId('');
+
+      try {
+        const claimResponse = await privateFetch(
+          `/api/claims/${encodeURIComponent(body.claimId)}`
+        );
+        const claimBody = await claimResponse.json();
+
+        if (claimResponse.ok && claimBody.ok) {
+          const acceptor = String(
+            claimBody.claim?.acceptorAddress || ''
+          ).toLowerCase();
+
+          if (acceptor && acceptor === String(userAddress).toLowerCase()) {
+            const contract = await getContract({ wantWrite: true });
+            const evidenceHash = ethers.id(body.evidenceId);
+            const tx = await contract.addEvidence(
+              body.claimId,
+              body.evidenceId,
+              evidenceHash,
+              '',
+              submittedLinkedEvidenceId
+            );
+            const receipt = await tx.wait();
+            if (!receipt || Number(receipt.status) !== 1) {
+              throw new Error('The evidence transaction did not confirm.');
+            }
+
+            const txHash = receipt.hash || receipt.transactionHash;
+            if (!txHash) {
+              throw new Error('The evidence confirmed, but no transaction hash was returned.');
+            }
+            setChainInfo({ txHash, chainStatus: 'pending' });
+
+            const savedResponse = await privateFetch(
+              `/api/evidences/${encodeURIComponent(body.evidenceId)}/tx`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ txHash }),
+              }
+            );
+            const savedBody = await savedResponse.json();
+            if (!savedResponse.ok || !savedBody.ok) {
+              throw new Error(
+                'Evidence is on-chain, but the app could not save its transaction hash.'
+              );
+            }
+
+            setChainInfo({ txHash, chainStatus: savedBody.chainStatus });
+            setStatus('Evidence saved and transaction recorded.');
+          }
+        }
+      } catch (chainError) {
+        console.error('On-chain publishing failed:', chainError);
+        setStatus(
+          `Evidence saved in the database. Blockchain publishing failed: ${
+            chainError.message || 'unknown error'
+          }`
+        );
+      }
+
+      preparedUploadRef.current = null;
+      onNavigate?.('evidence', { claimId: body.claimId });
+      return true;
+    } catch (submitError) {
+      console.error('Evidence upload error:', submitError);
+      setError(submitError.message || 'Could not upload evidence.');
+      setStatus('');
+      if (submitError.retryable || /Network error|timed out/i.test(submitError.message)) {
+        preparedUploadRef.current = {
+          formData,
+          claimId: submittedClaimId,
+          linkedEvidenceId: submittedLinkedEvidenceId,
+        };
+      } else {
+        preparedUploadRef.current = null;
+        requestIdRef.current = '';
+      }
+      return submitError.status === 409 ? 'processing' : false;
+    } finally {
+      setLoading(false);
+    }
+  }
 
   function captureLocation() {
     setError('');
@@ -81,135 +236,52 @@ export default function EvidenceUploadPage({
       return;
     }
 
-    setLoading(true);
-
-    try {
-      const formData = new FormData();
-      formData.append('comment', comment.trim());
-
-      if (linkedEvidenceId.trim()) {
-        formData.append('linkedEvidenceId', linkedEvidenceId.trim());
-      }
-
-      if (location) {
-        formData.append('lat', String(location.lat));
-        formData.append('lng', String(location.lng));
-      }
-
-      photos.forEach((photo, index) => {
-        if (!photo.file) return;
-
-        formData.append(
-          'photos',
-          photo.file,
-          photo.file.name || `evidence-${index}.jpg`
-        );
-        formData.append(
-          `meta[${index}]`,
-          JSON.stringify({
-            type: photo.type || 'unknown',
-            uploadedAt: new Date().toISOString(),
-          })
-        );
-      });
-
-      setStatus('Uploading evidence...');
-
-      const response = await privateFetch(
-        `/api/claims/${encodeURIComponent(targetClaimId.trim())}/evidence`,
-        {
-          method: 'POST',
-          body: formData,
-        }
+    if (preparedUploadRef.current) {
+      await submitPreparedEvidence(
+        preparedUploadRef.current.formData,
+        preparedUploadRef.current.claimId,
+        preparedUploadRef.current.linkedEvidenceId
       );
-
-      const body = await response.json().catch(() => ({}));
-
-      if (response.status === 401) {
-        throw new Error('Your session expired. Please sign in with MetaMask again.');
-      }
-
-      if (response.status === 403) {
-        throw new Error(
-          'This claim can only be updated by its assigned acceptor wallet or an authorized company wallet.'
-        );
-      }
-
-      if (!response.ok) {
-        throw new Error(body.error || 'We could not save the evidence. Please try again.');
-      }
-
-      setStatus(`Evidence saved: ${body.evidenceId}`);
-      setPhotos([]);
-      setComment('');
-      setLinkedEvidenceId('');
-
-      try {
-        const claimResponse = await privateFetch(
-          `/api/claims/${encodeURIComponent(body.claimId)}`
-        );
-        const claimBody = await claimResponse.json();
-
-        if (claimResponse.ok && claimBody.ok) {
-          const acceptor = String(
-            claimBody.claim?.acceptorAddress || ''
-          ).toLowerCase();
-
-          if (acceptor && acceptor === String(userAddress).toLowerCase()) {
-            const contract = await getContract({ wantWrite: true });
-            const evidenceHash = ethers.id(body.evidenceId);
-            const tx = await contract.addEvidence(
-              body.claimId,
-              body.evidenceId,
-              evidenceHash,
-              '',
-              linkedEvidenceId.trim()
-            );
-            const receipt = await tx.wait();
-            if (!receipt || Number(receipt.status) !== 1) {
-              throw new Error('The evidence transaction did not confirm.');
-            }
-
-            const txHash = receipt.hash || receipt.transactionHash;
-            if (!txHash) {
-              throw new Error('The evidence confirmed, but no transaction hash was returned.');
-            }
-
-            const savedResponse = await privateFetch(
-              `/api/evidences/${encodeURIComponent(body.evidenceId)}/tx`,
-              {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ txHash }),
-              }
-            );
-            const savedBody = await savedResponse.json();
-            if (!savedResponse.ok || !savedBody.ok) {
-              throw new Error(
-                'Evidence is on-chain, but the app could not save its transaction hash.'
-              );
-            }
-
-            setStatus('Evidence saved and transaction recorded.');
-          }
-        }
-      } catch (chainError) {
-        console.error('On-chain publishing failed:', chainError);
-        setStatus(
-          `Evidence saved in the database. Blockchain publishing failed: ${
-            chainError.message || 'unknown error'
-          }`
-        );
-      }
-
-      onNavigate?.('evidence', { claimId: body.claimId });
-    } catch (submitError) {
-      console.error('Evidence upload failed:', submitError);
-      setError(submitError.message || 'Could not upload evidence.');
-      setStatus('');
-    } finally {
-      setLoading(false);
+      return;
     }
+
+    const formData = new FormData();
+    formData.append('comment', comment.trim());
+
+    if (linkedEvidenceId.trim()) {
+      formData.append('linkedEvidenceId', linkedEvidenceId.trim());
+    }
+
+    if (location) {
+      formData.append('lat', String(location.lat));
+      formData.append('lng', String(location.lng));
+    }
+
+    photos.forEach((photo, index) => {
+      if (!photo.file) return;
+
+      formData.append(
+        'photos',
+        photo.file,
+        photo.file.name || `evidence-${index}.jpg`
+      );
+      formData.append(
+        `meta[${index}]`,
+        JSON.stringify({
+          type: photo.type || 'unknown',
+          uploadedAt: new Date().toISOString(),
+        })
+      );
+    });
+
+    const submittedClaimId = targetClaimId.trim();
+    const submittedLinkedEvidenceId = linkedEvidenceId.trim();
+    preparedUploadRef.current = {
+      formData,
+      claimId: submittedClaimId,
+      linkedEvidenceId: submittedLinkedEvidenceId,
+    };
+    await submitPreparedEvidence(formData, submittedClaimId, submittedLinkedEvidenceId);
   }
 
   return (
@@ -218,6 +290,11 @@ export default function EvidenceUploadPage({
       <p className="mb-6 text-sm text-gray-500">
         Evidence is private and available only to authorized wallets.
       </p>
+      <div className="mb-5 rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+        Claim details, comments, locations, and photos are private. Access is
+        limited to the assigned acceptor wallet and approved company wallets.
+        The public ledger shows record references only.
+      </div>
 
       <form onSubmit={handleSubmit} className="space-y-5">
         <div>
@@ -320,9 +397,26 @@ export default function EvidenceUploadPage({
         {status && (
           <p className="rounded bg-blue-50 p-3 text-sm text-blue-800">{status}</p>
         )}
+          {chainInfo && <ChainStatus {...chainInfo} />}
+        {loading && (
+          <div className="space-y-1">
+            <progress value={uploadPercent} max="100" className="w-full" />
+            <span className="text-sm">{uploadPercent}% uploaded</span>
+          </div>
+        )}
         {qrStatus && <p className="text-sm text-green-700">{qrStatus}</p>}
         {error && (
           <p className="rounded bg-red-50 p-3 text-sm text-red-700">{error}</p>
+        )}
+        {error && preparedUploadRef.current && (
+          <button
+            type="button"
+            onClick={retryEvidenceUpload}
+            disabled={loading}
+            className="rounded border border-indigo-600 px-4 py-2 text-indigo-700 disabled:opacity-50"
+          >
+            Retry upload
+          </button>
         )}
 
         <button

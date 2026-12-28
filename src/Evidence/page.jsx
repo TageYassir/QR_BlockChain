@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { privateFetch } from '../auth';
+import ChainStatus from '../components/ChainStatus';
 
 function PrivatePhotoGallery({ photos, title }) {
   const [images, setImages] = useState([]);
@@ -141,6 +142,11 @@ export default function EvidencePage({ claimId: initialClaimId }) {
   return (
     <div className="mx-auto w-full max-w-3xl rounded-2xl bg-white p-6 shadow-lg md:p-8">
       <h2 className="mb-6 text-2xl font-bold text-gray-800">Evidence Viewer</h2>
+      <div className="mb-5 rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+        Claim details, comments, locations, and photos are private. Access is
+        limited to the assigned acceptor wallet and approved company wallets.
+        The public ledger shows record references only.
+      </div>
 
       {loading && <p className="text-sm text-gray-500">Loading claim...</p>}
       {error && <p className="mb-4 text-sm text-red-600">{error}</p>}
@@ -155,6 +161,7 @@ export default function EvidencePage({ claimId: initialClaimId }) {
               <p className="break-all">Acceptor: {claim.acceptorAddress || 'N/A'}</p>
               <p>Category: {claim.category || 'N/A'}</p>
               <p>Status: {claim.status || 'pending'}</p>
+              <ChainStatus txHash={claim.txHash} chainStatus={claim.chainStatus} />
               {claim.comment && <p className="whitespace-pre-wrap">{claim.comment}</p>}
               {claim.location && (
                 <p>
@@ -203,6 +210,7 @@ export default function EvidencePage({ claimId: initialClaimId }) {
                     <p className="mt-1 text-sm">
                       Status: {item.status || 'accepted'}
                     </p>
+                    <ChainStatus txHash={item.txHash} chainStatus={item.chainStatus} />
                     {item.comment && (
                       <p className="mt-1 whitespace-pre-wrap text-sm">
                         {item.comment}

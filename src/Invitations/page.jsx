@@ -1,36 +1,44 @@
 import React, { useEffect, useState } from 'react';
 import { privateFetch } from '../auth';
 
+async function readApiJson(response) {
+  const contentType = response.headers.get('content-type') || '';
+
+  if (!contentType.includes('application/json')) {
+    throw new Error(
+      `Backend returned a non-JSON response (HTTP ${response.status}). Check that the route exists and restart the backend.`
+    );
+  }
+
+  return response.json();
+}
+
 export default function InvitationsPage({ onNavigate }) {
   const [invitations, setInvitations] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [respondingTo, setRespondingTo] = useState('');
 
-  useEffect(() => {
-    let cancelled = false;
+  async function loadInvitations() {
+    setError('');
+    try {
+      const response = await privateFetch('/api/invitations');
+      const body = await readApiJson(response);
 
-    async function load() {
-      try {
-        const response = await privateFetch('/api/invitations');
-        const body = await response.json();
-
-        if (!response.ok || !body.ok) {
-          throw new Error(body.error || 'Could not load invitations');
-        }
-
-        if (!cancelled) setInvitations(body.invitations || []);
-      } catch (err) {
-        if (!cancelled) setError(err.message || 'Could not load invitations');
-      } finally {
-        if (!cancelled) setLoading(false);
+      if (!response.ok || !body.ok) {
+        throw new Error(body.error || 'Could not load invitations');
       }
-    }
 
-    load();
-    return () => {
-      cancelled = true;
-    };
+      setInvitations(body.invitations || []);
+    } catch (err) {
+      setError(err.message || 'Could not load invitations');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    loadInvitations();
   }, []);
 
   async function respondToInvitation(caseId, responseValue) {
@@ -45,19 +53,14 @@ export default function InvitationsPage({ onNavigate }) {
           body: JSON.stringify({ response: responseValue }),
         }
       );
-      const body = await response.json();
+      const body = await readApiJson(response);
 
       if (!response.ok || !body.ok) {
         throw new Error(body.error || 'Could not save invitation response');
       }
 
-      setInvitations((current) =>
-        current.map((invitation) =>
-          invitation.caseId === caseId
-            ? { ...invitation, invitationStatus: body.invitationStatus }
-            : invitation
-        )
-      );
+      await loadInvitations();
+      window.dispatchEvent(new Event('invitations-updated'));
     } catch (responseError) {
       setError(responseError.message || 'Could not save invitation response');
     } finally {

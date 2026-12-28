@@ -17,7 +17,27 @@ async function connectMongo() {
     db.collection('evidences').createIndex({ evidenceId: 1 }, { unique: true }),
     db.collection('evidences').createIndex({ claimId: 1, createdAt: -1 }),
     db.collection('evidences').createIndex({ submittedBy: 1, createdAt: -1 }),
-    await db.collection('authChallenges').createIndex(
+    db.collection('evidences').createIndex(
+      { submittedBy: 1, idempotencyKey: 1 },
+      {
+        unique: true,
+        partialFilterExpression: { idempotencyKey: { $type: 'string' } },
+      }
+    ),
+    db.collection('invitations').createIndex(
+      { caseId: 1, acceptorAddress: 1 },
+      { unique: true }
+    ),
+    db.collection('idempotency').createIndex(
+      { wallet: 1, key: 1 },
+      { unique: true }
+    ),
+    db.collection('idempotency').createIndex(
+      { expiresAt: 1 },
+      { expireAfterSeconds: 0 }
+    ),
+    db.collection('securityEvents').createIndex({ occurredAt: -1 }),
+    db.collection('authChallenges').createIndex(
       { expiresAt: 1 },
       { expireAfterSeconds: 0 }
     ),

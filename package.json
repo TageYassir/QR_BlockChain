@@ -15,7 +15,6 @@
   "dependencies": {
     "ethers": "^6.16.0",
     "ipfs-http-client": "^60.0.1",
-    "jszip": "^3.10.1",
     "jsqr": "^1.4.0",
     "jszip": "^3.10.2",
     "leaflet": "^1.9.4",

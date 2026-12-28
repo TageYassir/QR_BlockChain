@@ -65,12 +65,63 @@ export async function privateFetch(path, options = {}) {
 
   const headers = new Headers(options.headers || {});
   headers.set('Authorization', `Bearer ${token}`);
+  if (
+    typeof options.body === 'string' &&
+    !headers.has('Content-Type')
+  ) {
+    headers.set('Content-Type', 'application/json');
+  }
 
   const response = await fetch(`${API_BASE}${path}`, {
     ...options,
     headers,
   });
 
-  if (response.status === 401) clearLogin();
+  if (response.status === 401) {
+    clearLogin();
+    window.dispatchEvent(new Event('chainclaim-session-expired'));
+  }
   return response;
+}
+
+export function privateUpload(path, formData, requestId, onProgress) {
+  const token = getToken();
+  if (!token) return Promise.reject(new Error('Login required'));
+
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const apiBase = import.meta.env.VITE_API_BASE || 'http://127.0.0.1:4000';
+
+    xhr.open('POST', `${apiBase}${path}`);
+    xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    xhr.setRequestHeader('Idempotency-Key', requestId);
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) {
+        onProgress?.(Math.round((event.loaded / event.total) * 100));
+      }
+    };
+
+    xhr.onload = () => {
+      let body;
+      try {
+        body = JSON.parse(xhr.responseText || '{}');
+      } catch {
+        body = {};
+      }
+
+      if (xhr.status === 401) clearLogin();
+
+      resolve({
+        ok: xhr.status >= 200 && xhr.status < 300,
+        status: xhr.status,
+        body,
+      });
+    };
+
+    xhr.onerror = () => reject(new Error('Network error. Retry the same upload.'));
+    xhr.ontimeout = () => reject(new Error('Upload timed out. Retry the same upload.'));
+    xhr.timeout = 120000;
+    xhr.send(formData);
+  });
 }

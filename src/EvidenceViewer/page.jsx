@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import JSZip from 'jszip';
 import QrImagePicker from '../components/QrImagePicker';
+import ChainStatus from '../components/ChainStatus';
 import { privateFetch } from '../auth';
 
 function idsFromQr(raw) {
@@ -22,8 +23,8 @@ function fileName(photo, index) {
   return name.replace(/[^\w.-]/g, '_');
 }
 
-export default function EvidenceViewerPage() {
-  const [claimId, setClaimId] = useState('');
+export default function EvidenceViewerPage({ claimId: initialClaimId = '' }) {
+  const [claimId, setClaimId] = useState(initialClaimId);
   const [claim, setClaim] = useState(null);
   const [integrity, setIntegrity] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -66,6 +67,10 @@ export default function EvidenceViewerPage() {
       setLoading(false);
     }
   }
+
+  useEffect(() => {
+    if (initialClaimId) loadClaim(initialClaimId);
+  }, [initialClaimId]);
 
   async function checkIntegrity() {
     if (!claim?.caseId) return;
@@ -197,6 +202,11 @@ export default function EvidenceViewerPage() {
         Scan the QR or enter a claim ID. Private information and images are
         returned only after the backend authorizes your wallet.
       </p>
+      <div className="mb-5 rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+        Claim details, comments, locations, and photos are private. Access is
+        limited to the assigned acceptor wallet and approved company wallets.
+        The public ledger shows record references only.
+      </div>
 
       <form
         className="mb-5 flex flex-wrap gap-2"
@@ -246,9 +256,7 @@ export default function EvidenceViewerPage() {
               <p className="break-all font-mono">
                 Evidence hash: {claim.evidenceHash || 'Not recorded'}
               </p>
-              <p className="break-all font-mono">
-                Transaction: {claim.txHash || 'Not submitted on-chain'}
-              </p>
+              <ChainStatus txHash={claim.txHash} chainStatus={claim.chainStatus} />
               {claim.comment && <p className="whitespace-pre-wrap">{claim.comment}</p>}
               {claim.location && (
                 <p>
@@ -297,9 +305,7 @@ export default function EvidenceViewerPage() {
             <section key={item.evidenceId} className="border-t pt-4">
               <h3 className="break-all font-semibold">Evidence: {item.evidenceId}</h3>
               <p className="whitespace-pre-wrap text-sm">{item.comment}</p>
-              <p className="break-all font-mono text-xs">
-                Transaction: {item.txHash || 'Not submitted on-chain'}
-              </p>
+              <ChainStatus txHash={item.txHash} chainStatus={item.chainStatus} />
               {renderImages(item.photos)}
             </section>
           ))}

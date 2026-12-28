@@ -17,6 +17,7 @@ const {
   addEvidenceOnChain,
   policyInfo,
   registerPolicyOnChain,
+  verifyTransactionReceipt,
 } = require('./contractClient');
 const { router: authRouter, authenticate, canViewClaim } = require('./auth');
 
@@ -35,7 +36,10 @@ const upload = multer({
 app.use((req, res, next) => {
   res.setHeader('Access-Control-Allow-Origin', req.get('origin') || '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type,Authorization,Idempotency-Key'
+  );
   if (req.method === 'OPTIONS') return res.sendStatus(200);
   next();
 });
@@ -45,6 +49,152 @@ app.use('/api/auth', authRouter);
 
 function normalizeAddress(value = '') {
   return String(value || '').trim().toLowerCase();
+}
+
+async function auditEvent(req, event, caseId, detail = {}) {
+  await getDb().collection('securityEvents').insertOne({
+    event,
+    caseId: caseId || null,
+    wallet: req.auth?.address || null,
+    detail,
+    occurredAt: new Date(),
+  });
+}
+
+async function cleanupOrphanedEvidenceFiles(wallet, key) {
+  const evidence = await getDb().collection('evidences').findOne({
+    submittedBy: wallet,
+    idempotencyKey: key,
+  });
+  if (evidence) return;
+
+  const files = await getBucket()
+    .find({ 'metadata.wallet': wallet, 'metadata.idempotencyKey': key })
+    .toArray();
+
+  for (const file of files) {
+    await getBucket().delete(file._id);
+  }
+}
+
+async function evidenceIdempotency(req, res, next) {
+  const key = String(req.get('Idempotency-Key') || '');
+
+  if (!/^[\w-]{16,100}$/.test(key)) {
+    return res.status(400).json({
+      ok: false,
+      error: 'A valid Idempotency-Key header is required',
+    });
+  }
+
+  const wallet = req.auth.address;
+  const collection = getDb().collection('idempotency');
+  const filter = { wallet, key };
+
+  try {
+    let existing = await collection.findOne(filter);
+
+    if (existing?.state === 'complete') {
+      return res.status(existing.statusCode || 201).json(existing.response);
+    }
+
+    const savedEvidence = await getDb().collection('evidences').findOne({
+      submittedBy: wallet,
+      idempotencyKey: key,
+    });
+    if (savedEvidence) {
+      const response = {
+        ok: true,
+        claimId: savedEvidence.claimId,
+        evidenceId: savedEvidence.evidenceId,
+        status: savedEvidence.status,
+      };
+      await collection.updateOne(
+        filter,
+        {
+          $set: {
+            state: 'complete',
+            response,
+            statusCode: 201,
+            completedAt: new Date(),
+          },
+          $setOnInsert: {
+            createdAt: new Date(),
+            expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+          },
+        },
+        { upsert: true }
+      );
+      return res.status(201).json(response);
+    }
+
+    if (existing?.state === 'processing') {
+      const ageMs = Date.now() - new Date(existing.createdAt || 0).getTime();
+      if (ageMs > 60 * 60 * 1000) {
+        await cleanupOrphanedEvidenceFiles(wallet, key);
+        await collection.deleteOne(filter);
+        existing = null;
+      } else {
+        return res.status(409).json({
+          ok: false,
+          error: 'This upload is still processing. Retry using the same request.',
+          retrySameRequest: true,
+        });
+      }
+    }
+
+    if (!existing) await cleanupOrphanedEvidenceFiles(wallet, key);
+
+    await collection.insertOne({
+      ...filter,
+      state: 'processing',
+      createdAt: new Date(),
+      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    });
+
+    const sendJson = res.json.bind(res);
+    res.json = (body) => {
+      const statusCode = res.statusCode;
+
+      (async () => {
+        if (statusCode < 400 && body?.ok) {
+          await collection.updateOne(filter, {
+            $set: {
+              state: 'complete',
+              response: body,
+              statusCode,
+              completedAt: new Date(),
+            },
+          });
+        } else {
+          await collection.deleteOne(filter);
+        }
+        sendJson(body);
+      })().catch((error) => {
+        console.error('Saving idempotency response failed:', error);
+        sendJson(body);
+      });
+
+      return res;
+    };
+
+    req.idempotencyKey = key;
+    return next();
+  } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({
+        ok: false,
+        error: 'This upload is already processing. Retry with the same request ID.',
+        retrySameRequest: true,
+      });
+    }
+
+    console.error('Idempotency check failed:', error);
+    return res.status(503).json({
+      ok: false,
+      error: 'Could not check upload request',
+    });
+  }
 }
 
 function parseJsonField(value, fallback = {}) {
@@ -74,6 +224,7 @@ function evidenceOutput(evidence) {
     qr: evidence.qr || '',
     qrData: evidence.qrData || '',
     txHash: evidence.txHash || '',
+    chainStatus: evidence.chainStatus || (evidence.txHash ? 'pending' : 'database_only'),
     createdAt: isoDate(evidence.createdAt),
   };
 }
@@ -103,6 +254,7 @@ async function claimOutput(claim) {
     createdAt: isoDate(claim.createdAt),
     location: claim.location || null,
     txHash: claim.txHash || '',
+    chainStatus: claim.chainStatus || (claim.txHash ? 'pending' : 'database_only'),
   };
 }
 
@@ -132,7 +284,13 @@ async function storePhotos(files, body, metadata = {}) {
 
     const stream = getBucket().openUploadStreamWithId(id, filename, {
       contentType: file.mimetype,
-      metadata: { ...meta, sha256 },
+      metadata: {
+        ...meta,
+        sha256,
+        ...(metadata.wallet
+          ? { wallet: metadata.wallet, idempotencyKey: metadata.idempotencyKey }
+          : {}),
+      },
     });
 
     await new Promise((resolve, reject) => {
@@ -214,7 +372,16 @@ app.post(
           });
           await getDb()
             .collection('claims')
-            .updateOne({ caseId }, { $set: { txHash: chainResp.txHash } });
+            .updateOne(
+              { caseId },
+              {
+                $set: {
+                  txHash: chainResp.txHash,
+                  chainStatus: 'confirmed',
+                  chainId: chainResp.chainId || null,
+                },
+              }
+            );
         } catch (error) {
           console.warn('Failed to publish claim on-chain:', error.message || error);
         }
@@ -234,6 +401,7 @@ app.post(
   '/api/claims/:id/evidence',
   authenticate,
   upload.array('photos', 20),
+  evidenceIdempotency,
   async (req, res) => {
     const claimId = req.params.id;
     const actorAddress = req.auth.address;
@@ -290,7 +458,10 @@ app.post(
       }
 
       const evidenceId = uuidv4();
-      const photos = await storePhotos(files, req.body);
+      const photos = await storePhotos(files, req.body, {
+        wallet: actorAddress,
+        idempotencyKey: req.idempotencyKey,
+      });
       const evidence = {
         evidenceId,
         claimId,
@@ -300,6 +471,7 @@ app.post(
         photos,
         ...parseLocation(req.body),
         linkedEvidenceId,
+        idempotencyKey: req.idempotencyKey,
         createdAt: new Date(),
       };
 
@@ -311,6 +483,7 @@ app.post(
       evidence.qr = await QRCode.toDataURL(evidence.qrData);
 
       await db.collection('evidences').insertOne(evidence);
+  await auditEvent(req, 'evidence_created', claimId, { evidenceId });
       await db
         .collection('claims')
         .updateOne(
@@ -329,13 +502,27 @@ app.post(
           });
           await db
             .collection('evidences')
-            .updateOne({ evidenceId }, { $set: { txHash: chainResp.txHash } });
+            .updateOne(
+              { evidenceId },
+              {
+                $set: {
+                  txHash: chainResp.txHash,
+                  chainStatus: 'confirmed',
+                  chainId: chainResp.chainId || null,
+                },
+              }
+            );
         } catch (error) {
           console.warn('Failed to publish evidence on-chain:', error.message || error);
         }
       }
 
-      return res.json({ ok: true, claimId, evidenceId, status: 'accepted' });
+      return res.status(201).json({
+        ok: true,
+        claimId,
+        evidenceId,
+        status: 'accepted',
+      });
     } catch (error) {
       console.error('Error creating evidence:', error.message || error);
       return res
@@ -405,12 +592,24 @@ app.get('/api/claims/:id/integrity', authenticate, async (req, res) => {
         if (!ObjectId.isValid(photo.id)) {
           results.push({
             imageId: photo.id || 'unknown',
-            status: 'invalid-reference',
+            status: 'invalid-image-reference',
           });
           continue;
         }
 
-        if (!photo.sha256) {
+        const fileId = new ObjectId(photo.id);
+        const file = await getBucket().find({ _id: fileId }).next();
+
+        if (!file) {
+          results.push({
+            imageId: photo.id,
+            status: 'file-not-found',
+          });
+          continue;
+        }
+
+        const expectedHash = photo.sha256 || file.metadata?.sha256;
+        if (!expectedHash) {
           results.push({
             imageId: photo.id,
             status: 'no-server-hash-recorded',
@@ -418,11 +617,11 @@ app.get('/api/claims/:id/integrity', authenticate, async (req, res) => {
           continue;
         }
 
-        const actual = await hashGridFsFile(new ObjectId(photo.id));
+        const actual = await hashGridFsFile(fileId);
         results.push({
           imageId: photo.id,
           sha256: actual,
-          status: actual === photo.sha256 ? 'match' : 'mismatch',
+          status: actual === expectedHash ? 'match' : 'mismatch',
         });
       }
     }
@@ -475,6 +674,26 @@ app.get('/api/invitations', authenticate, async (req, res) => {
   }
 });
 
+app.get('/api/invitations/count', authenticate, async (req, res) => {
+  try {
+    const count = await getDb().collection('claims').countDocuments({
+      acceptorAddress: req.auth.address,
+      $or: [
+        { invitationStatus: 'pending' },
+        { invitationStatus: { $exists: false } },
+      ],
+    });
+
+    return res.json({ ok: true, count });
+  } catch (error) {
+    console.error('Count invitations failed:', error);
+    return res.status(503).json({
+      ok: false,
+      error: 'Could not count invitations',
+    });
+  }
+});
+
 app.post('/api/invitations/:caseId/respond', authenticate, async (req, res) => {
   const response = req.body.response;
 
@@ -506,17 +725,56 @@ app.post('/api/invitations/:caseId/respond', authenticate, async (req, res) => {
       });
     }
 
-    await getDb().collection('securityEvents').insertOne({
-      event: `invitation_${response}`,
-      caseId: req.params.caseId,
-      wallet: req.auth.address,
-      occurredAt: new Date(),
-    });
+    await auditEvent(req, `invitation_${response}`, req.params.caseId);
 
     return res.json({ ok: true, invitationStatus: response });
   } catch (error) {
     console.error('Invitation response failed:', error);
     return res.status(503).json({ ok: false, error: 'Could not save response' });
+  }
+});
+
+app.get('/api/audit', authenticate, async (req, res) => {
+  if (!req.auth.company) {
+    return res.status(403).json({
+      ok: false,
+      error: 'Company authorization required',
+    });
+  }
+
+  try {
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(
+      100,
+      Math.max(1, Number.parseInt(req.query.limit, 10) || 25)
+    );
+
+    const events = await getDb()
+      .collection('securityEvents')
+      .find(
+        {},
+        {
+          projection: {
+            event: 1,
+            caseId: 1,
+            wallet: 1,
+            occurredAt: 1,
+            detail: 1,
+          },
+        }
+      )
+      .sort({ occurredAt: -1 })
+      .skip((page - 1) * limit)
+      .limit(limit)
+      .toArray();
+
+    return res.json({ ok: true, events, page, limit });
+  } catch (error) {
+    console.error('Load audit events failed:', error);
+    return res.status(503).json({
+      ok: false,
+      error: 'Could not load audit events',
+    });
   }
 });
 
@@ -533,6 +791,8 @@ app.get('/api/claims/:id', authenticate, async (req, res) => {
     if (!canViewClaim(req.auth, claim)) {
       return res.status(403).json({ ok: false, error: 'Not authorized' });
     }
+
+    await auditEvent(req, 'claim_viewed', claim.caseId);
 
     const evidences = await getDb()
       .collection('evidences')
@@ -667,6 +927,10 @@ app.get('/api/storage/:id', authenticate, async (req, res) => {
       return res.status(404).json({ ok: false, error: 'Image not found' });
     }
 
+    await auditEvent(req, 'image_downloaded', owningClaim.caseId, {
+      imageId: id.toString(),
+    });
+
     res.setHeader('Content-Type', file.contentType || 'application/octet-stream');
     res.setHeader('Content-Disposition', 'inline');
     res.setHeader('Cache-Control', 'private, no-store');
@@ -709,15 +973,37 @@ app.post('/api/claims/:id/tx', authenticate, async (req, res) => {
   if (!txHash) return res.status(400).json({ ok: false, error: 'txHash required' });
 
   try {
+    const claim = await getDb().collection('claims').findOne({
+      caseId: req.params.id,
+      ...(req.auth.company ? {} : { reporter: req.auth.address }),
+    });
+    if (!claim) {
+      return res.status(404).json({ ok: false, error: 'Claim not found' });
+    }
+
+    const verified = await verifyTransactionReceipt(txHash);
     const result = await getDb()
       .collection('claims')
-      .updateOne({ caseId: req.params.id }, { $set: { txHash } });
+      .updateOne(
+        { caseId: req.params.id },
+        {
+          $set: {
+            txHash: verified.txHash,
+            chainStatus: 'confirmed',
+            chainId: verified.chainId,
+            chainBlockNumber: verified.blockNumber,
+          },
+        }
+      );
     if (!result.matchedCount) {
       return res.status(404).json({ ok: false, error: 'Claim not found' });
     }
-    return res.json({ ok: true });
+    return res.json({ ok: true, chainStatus: 'confirmed', chainId: verified.chainId });
   } catch (error) {
     console.error('Failed to store claim txHash:', error.message || error);
+    if (/Transaction is not confirmed|Configured RPC chain ID/.test(error.message || '')) {
+      return res.status(409).json({ ok: false, error: error.message });
+    }
     return res.status(500).json({ ok: false, error: 'Failed to store txHash' });
   }
 });
@@ -727,15 +1013,37 @@ app.post('/api/evidences/:id/tx', authenticate, async (req, res) => {
   if (!txHash) return res.status(400).json({ ok: false, error: 'txHash required' });
 
   try {
+    const evidence = await getDb().collection('evidences').findOne({
+      evidenceId: req.params.id,
+      ...(req.auth.company ? {} : { submittedBy: req.auth.address }),
+    });
+    if (!evidence) {
+      return res.status(404).json({ ok: false, error: 'Evidence not found' });
+    }
+
+    const verified = await verifyTransactionReceipt(txHash);
     const result = await getDb()
       .collection('evidences')
-      .updateOne({ evidenceId: req.params.id }, { $set: { txHash } });
+      .updateOne(
+        { evidenceId: req.params.id },
+        {
+          $set: {
+            txHash: verified.txHash,
+            chainStatus: 'confirmed',
+            chainId: verified.chainId,
+            chainBlockNumber: verified.blockNumber,
+          },
+        }
+      );
     if (!result.matchedCount) {
       return res.status(404).json({ ok: false, error: 'Evidence not found' });
     }
-    return res.json({ ok: true });
+    return res.json({ ok: true, chainStatus: 'confirmed', chainId: verified.chainId });
   } catch (error) {
     console.error('Failed to store evidence txHash:', error.message || error);
+    if (/Transaction is not confirmed|Configured RPC chain ID/.test(error.message || '')) {
+      return res.status(409).json({ ok: false, error: error.message });
+    }
     return res.status(500).json({ ok: false, error: 'Failed to store evidence txHash' });
   }
 });

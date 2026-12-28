@@ -8,52 +8,37 @@ import EvidencePage from './Evidence/page.jsx';
 import EvidenceUploadPage from './EvidenceUpload/page.jsx';
 import InvitationsPage from './Invitations/page.jsx';
 import EvidenceViewerPage from './EvidenceViewer/page.jsx';
-import { clearLogin, privateFetch } from './auth';
+import InvitationCount from './components/InvitationCount';
+import AuditPage from './Audit/page.jsx';
+import { clearLogin } from './auth';
 
 export default function App() {
-  const initialEvidenceId = new URLSearchParams(window.location.search).get('evidence');
-  const [currentPage, setCurrentPage] = useState(initialEvidenceId ? 'evidence' : 'welcome');
-  const [userAddress, setUserAddress] = useState(null);
-  const [pendingInvitationCount, setPendingInvitationCount] = useState(0);
-  const [currentClaimId, setCurrentClaimId] = useState(initialEvidenceId || null);
+  const qrClaimId = new URLSearchParams(window.location.search).get('evidence');
+  const [userAddress, setUserAddress] = useState(
+    () => localStorage.getItem('chainclaim_address') || null
+  );
+  const [currentPage, setCurrentPage] = useState(() => {
+    if (qrClaimId) {
+      return localStorage.getItem('chainclaim_token')
+        ? 'evidence-viewer'
+        : 'login';
+    }
+    return 'welcome';
+  });
+  const [currentClaimId, setCurrentClaimId] = useState(qrClaimId || null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   useEffect(() => {
-    const evidenceId = new URLSearchParams(window.location.search).get('evidence');
-    if (evidenceId) {
-      setCurrentClaimId(evidenceId);
-      setCurrentPage('evidence');
-    }
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    async function loadInvitationCount() {
-      if (!userAddress) {
-        setPendingInvitationCount(0);
-        return;
-      }
-
-      try {
-        const response = await privateFetch('/api/invitations');
-        const body = await response.json();
-        if (!response.ok || !body.ok) return;
-
-        const pending = (body.invitations || []).filter(
-          (invitation) => (invitation.invitationStatus || 'pending') === 'pending'
-        ).length;
-        if (!cancelled) setPendingInvitationCount(pending);
-      } catch {
-        if (!cancelled) setPendingInvitationCount(0);
-      }
-    }
-
-    loadInvitationCount();
-    return () => {
-      cancelled = true;
+    const handleSessionExpired = () => {
+      setUserAddress(null);
+      setCurrentPage('login');
     };
-  }, [userAddress]);
+
+    window.addEventListener('chainclaim-session-expired', handleSessionExpired);
+    return () => {
+      window.removeEventListener('chainclaim-session-expired', handleSessionExpired);
+    };
+  }, []);
 
   const navigate = (page, opts) => {
     setMobileMenuOpen(false);
@@ -68,7 +53,7 @@ export default function App() {
       const url = new URL(window.location.href);
       url.searchParams.delete('evidence');
       window.history.pushState({}, '', url);
-    } else if (page !== 'evidence') {
+    } else if (page !== 'evidence' && page !== 'evidence-viewer') {
       const url = new URL(window.location.href);
       url.searchParams.delete('evidence');
       window.history.pushState({}, '', url);
@@ -91,12 +76,15 @@ export default function App() {
             <>
               <button onClick={() => navigate('claim')} className="hover:text-indigo-200">New Claim</button>
               <button onClick={() => navigate('history')} className="hover:text-indigo-200">My History</button>
-              <button onClick={() => navigate('invitations')} className="hover:text-indigo-200">Pending Invitations ({pendingInvitationCount})</button>
+              <InvitationCount onNavigate={navigate} className="hover:text-indigo-200" />
               <button onClick={() => navigate('evidence-upload')} className="hover:text-indigo-200">Add Evidence</button>
+              <button onClick={() => navigate('audit')} className="hover:text-indigo-200">Audit Log</button>
             </>
           )}
 
-          <button onClick={() => navigate('evidence-viewer')} className="hover:text-indigo-200">Evidence Viewer</button>
+          {userAddress && (
+            <button onClick={() => navigate('evidence-viewer')} className="hover:text-indigo-200">Evidence Viewer</button>
+          )}
           <button onClick={() => navigate('global')} className="hover:text-indigo-200">Global Ledger</button>
           {!userAddress ? (
             <button onClick={() => navigate('login')} className="hover:text-indigo-200">Login</button>
@@ -122,11 +110,14 @@ export default function App() {
               <>
                 <button onClick={() => navigate('claim')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">New Claim</button>
                 <button onClick={() => navigate('history')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">My History</button>
-                <button onClick={() => navigate('invitations')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">Pending Invitations ({pendingInvitationCount})</button>
+                <InvitationCount onNavigate={navigate} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600" />
                 <button onClick={() => navigate('evidence-upload')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">Add Evidence</button>
+                <button onClick={() => navigate('audit')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">Audit Log</button>
               </>
             )}
-            <button onClick={() => navigate('evidence-viewer')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">Evidence Viewer</button>
+            {userAddress && (
+              <button onClick={() => navigate('evidence-viewer')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">Evidence Viewer</button>
+            )}
             <button onClick={() => navigate('global')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">Global Ledger</button>
 
             {!userAddress ? (
@@ -140,11 +131,20 @@ export default function App() {
 
       <main className="flex-grow p-4 md:p-8 flex justify-center items-start">
         {currentPage === 'welcome' && <WelcomePage onNavigate={navigate} user={userAddress} />}
-        {currentPage === 'login' && <LoginPage onNavigate={navigate} onLogin={setUserAddress} />}
+        {currentPage === 'login' && (
+          <LoginPage
+            onLogin={setUserAddress}
+            onNavigate={navigate}
+            nextPage={qrClaimId ? 'evidence-viewer' : 'welcome'}
+          />
+        )}
         {currentPage === 'claim' && <ClaimPage onNavigate={navigate} userAddress={userAddress} />}
         {currentPage === 'history' && <HistoryPage userAddress={userAddress} onNavigate={navigate} />}
         {currentPage === 'invitations' && <InvitationsPage onNavigate={navigate} />}
-        {currentPage === 'evidence-viewer' && <EvidenceViewerPage />}
+        {currentPage === 'evidence-viewer' && userAddress && (
+          <EvidenceViewerPage claimId={currentClaimId} />
+        )}
+        {currentPage === 'audit' && <AuditPage />}
         {currentPage === 'global' && <GlobalClaimsPage onNavigate={navigate} userAddress={userAddress} />}
         {currentPage === 'evidence' && <EvidencePage claimId={currentClaimId} />}
         {currentPage === 'evidence-upload' && <EvidenceUploadPage onNavigate={navigate} userAddress={userAddress} claimId={currentClaimId} />}
