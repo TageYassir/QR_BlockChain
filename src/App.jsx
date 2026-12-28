@@ -7,12 +7,14 @@ import GlobalClaimsPage from './GlobalClaims/page.jsx';
 import EvidencePage from './Evidence/page.jsx';
 import EvidenceUploadPage from './EvidenceUpload/page.jsx';
 import InvitationsPage from './Invitations/page.jsx';
-import { clearLogin } from './auth';
+import EvidenceViewerPage from './EvidenceViewer/page.jsx';
+import { clearLogin, privateFetch } from './auth';
 
 export default function App() {
   const initialEvidenceId = new URLSearchParams(window.location.search).get('evidence');
   const [currentPage, setCurrentPage] = useState(initialEvidenceId ? 'evidence' : 'welcome');
   const [userAddress, setUserAddress] = useState(null);
+  const [pendingInvitationCount, setPendingInvitationCount] = useState(0);
   const [currentClaimId, setCurrentClaimId] = useState(initialEvidenceId || null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -23,6 +25,35 @@ export default function App() {
       setCurrentPage('evidence');
     }
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadInvitationCount() {
+      if (!userAddress) {
+        setPendingInvitationCount(0);
+        return;
+      }
+
+      try {
+        const response = await privateFetch('/api/invitations');
+        const body = await response.json();
+        if (!response.ok || !body.ok) return;
+
+        const pending = (body.invitations || []).filter(
+          (invitation) => (invitation.invitationStatus || 'pending') === 'pending'
+        ).length;
+        if (!cancelled) setPendingInvitationCount(pending);
+      } catch {
+        if (!cancelled) setPendingInvitationCount(0);
+      }
+    }
+
+    loadInvitationCount();
+    return () => {
+      cancelled = true;
+    };
+  }, [userAddress]);
 
   const navigate = (page, opts) => {
     setMobileMenuOpen(false);
@@ -60,11 +91,12 @@ export default function App() {
             <>
               <button onClick={() => navigate('claim')} className="hover:text-indigo-200">New Claim</button>
               <button onClick={() => navigate('history')} className="hover:text-indigo-200">My History</button>
-              <button onClick={() => navigate('invitations')} className="hover:text-indigo-200">Pending Invitations</button>
+              <button onClick={() => navigate('invitations')} className="hover:text-indigo-200">Pending Invitations ({pendingInvitationCount})</button>
               <button onClick={() => navigate('evidence-upload')} className="hover:text-indigo-200">Add Evidence</button>
             </>
           )}
 
+          <button onClick={() => navigate('evidence-viewer')} className="hover:text-indigo-200">Evidence Viewer</button>
           <button onClick={() => navigate('global')} className="hover:text-indigo-200">Global Ledger</button>
           {!userAddress ? (
             <button onClick={() => navigate('login')} className="hover:text-indigo-200">Login</button>
@@ -90,10 +122,11 @@ export default function App() {
               <>
                 <button onClick={() => navigate('claim')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">New Claim</button>
                 <button onClick={() => navigate('history')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">My History</button>
-                <button onClick={() => navigate('invitations')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">Pending Invitations</button>
+                <button onClick={() => navigate('invitations')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">Pending Invitations ({pendingInvitationCount})</button>
                 <button onClick={() => navigate('evidence-upload')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">Add Evidence</button>
               </>
             )}
+            <button onClick={() => navigate('evidence-viewer')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">Evidence Viewer</button>
             <button onClick={() => navigate('global')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">Global Ledger</button>
 
             {!userAddress ? (
@@ -111,6 +144,7 @@ export default function App() {
         {currentPage === 'claim' && <ClaimPage onNavigate={navigate} userAddress={userAddress} />}
         {currentPage === 'history' && <HistoryPage userAddress={userAddress} onNavigate={navigate} />}
         {currentPage === 'invitations' && <InvitationsPage onNavigate={navigate} />}
+        {currentPage === 'evidence-viewer' && <EvidenceViewerPage />}
         {currentPage === 'global' && <GlobalClaimsPage onNavigate={navigate} userAddress={userAddress} />}
         {currentPage === 'evidence' && <EvidencePage claimId={currentClaimId} />}
         {currentPage === 'evidence-upload' && <EvidenceUploadPage onNavigate={navigate} userAddress={userAddress} claimId={currentClaimId} />}

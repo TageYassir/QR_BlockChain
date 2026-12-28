@@ -1,0 +1,349 @@
+import React, { useEffect, useState } from 'react';
+import JSZip from 'jszip';
+import QrImagePicker from '../components/QrImagePicker';
+import { privateFetch } from '../auth';
+
+function idsFromQr(raw) {
+  const value = String(raw || '').trim();
+
+  try {
+    const url = new URL(value, window.location.origin);
+    return {
+      claimId: url.searchParams.get('claim') || url.searchParams.get('evidence') || '',
+      evidenceId: url.searchParams.get('claim') ? url.searchParams.get('evidence') || '' : '',
+    };
+  } catch {
+    return { claimId: value, evidenceId: '' };
+  }
+}
+
+function fileName(photo, index) {
+  const name = String(photo?.filename || `evidence-${index + 1}`);
+  return name.replace(/[^\w.-]/g, '_');
+}
+
+export default function EvidenceViewerPage() {
+  const [claimId, setClaimId] = useState('');
+  const [claim, setClaim] = useState(null);
+  const [integrity, setIntegrity] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  async function loadClaim(id = claimId) {
+    const value = String(id || '').trim();
+    if (!value) {
+      setError('Enter a claim ID or scan a QR image.');
+      return;
+    }
+
+    setLoading(true);
+    setError('');
+    setNotice('');
+    setClaim(null);
+    setIntegrity(null);
+
+    try {
+      const response = await privateFetch(
+        `/api/claims/${encodeURIComponent(value)}`
+      );
+      const body = await response.json();
+
+      if (!response.ok || !body.ok) {
+        throw new Error(
+          response.status === 403
+            ? 'This wallet is not authorized to view this claim.'
+            : body.error || 'Could not load claim.'
+        );
+      }
+
+      setClaim(body.claim || body);
+      setClaimId(value);
+    } catch (loadError) {
+      setError(loadError.message || 'Could not load claim.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function checkIntegrity() {
+    if (!claim?.caseId) return;
+
+    setError('');
+    setNotice('');
+
+    try {
+      const response = await privateFetch(
+        `/api/claims/${encodeURIComponent(claim.caseId)}/integrity`
+      );
+      const body = await response.json();
+
+      if (!response.ok || !body.ok) {
+        throw new Error(body.error || 'Integrity check failed.');
+      }
+
+      setIntegrity(body.results || []);
+    } catch (checkError) {
+      setError(checkError.message || 'Could not check image integrity.');
+    }
+  }
+
+  async function downloadEvidenceZip() {
+    if (!claim) return;
+
+    setDownloading(true);
+    setError('');
+
+    try {
+      const zip = new JSZip();
+      const manifest = {
+        caseId: claim.caseId,
+        policyId: claim.policyId || '',
+        category: claim.category || '',
+        status: claim.status || '',
+        reporter: claim.reporter || '',
+        acceptorAddress: claim.acceptorAddress || '',
+        evidenceHash: claim.evidenceHash || '',
+        txHash: claim.txHash || '',
+        createdAt: claim.createdAt || null,
+        images: [],
+        evidences: [],
+      };
+
+      const records = [
+        {
+          recordId: claim.caseId,
+          photos: claim.photos || [],
+        },
+        ...(claim.evidences || []).map((item) => ({
+          recordId: item.evidenceId,
+          comment: item.comment || '',
+          txHash: item.txHash || '',
+          createdAt: item.createdAt || null,
+          photos: item.photos || [],
+        })),
+      ];
+
+      for (const record of records) {
+        for (let index = 0; index < record.photos.length; index += 1) {
+          const photo = record.photos[index];
+          const response = await privateFetch(photo.url);
+
+          if (!response.ok) {
+            throw new Error(
+              `Image download denied or failed for ${record.recordId}.`
+            );
+          }
+
+          const blob = await response.blob();
+          const name = `${record.recordId}/${fileName(photo, index)}`;
+          zip.file(name, blob);
+
+          manifest.images.push({
+            recordId: record.recordId,
+            file: name,
+            sha256: photo.sha256 || null,
+          });
+        }
+
+        if (record.recordId !== claim.caseId) {
+          manifest.evidences.push({
+            evidenceId: record.recordId,
+            comment: record.comment,
+            txHash: record.txHash,
+            createdAt: record.createdAt,
+          });
+        }
+      }
+
+      zip.file('manifest.json', JSON.stringify(manifest, null, 2));
+      const archive = await zip.generateAsync({ type: 'blob' });
+      const url = URL.createObjectURL(archive);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `evidence-${claim.caseId}.zip`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (downloadError) {
+      setError(downloadError.message || 'Could not create evidence download.');
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  function renderImages(photos) {
+    if (!Array.isArray(photos) || !photos.length) {
+      return <p className="text-sm text-gray-500">No images attached.</p>;
+    }
+
+    return (
+      <div className="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-3">
+        {photos.map((photo, index) => (
+          <AuthorizedImage
+            key={photo.id || photo.url || index}
+            photo={photo}
+            index={index}
+          />
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <main className="mx-auto w-full max-w-4xl rounded-2xl bg-white p-6 shadow-lg">
+      <h2 className="mb-2 text-2xl font-bold">Evidence Viewer</h2>
+      <p className="mb-5 text-sm text-gray-600">
+        Scan the QR or enter a claim ID. Private information and images are
+        returned only after the backend authorizes your wallet.
+      </p>
+
+      <form
+        className="mb-5 flex flex-wrap gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          loadClaim();
+        }}
+      >
+        <input
+          value={claimId}
+          onChange={(event) => setClaimId(event.target.value)}
+          className="min-w-0 flex-1 rounded border px-3 py-2"
+          placeholder="Claim ID"
+        />
+        <button className="rounded bg-indigo-600 px-4 py-2 text-white">
+          Open
+        </button>
+      </form>
+
+      <QrImagePicker
+        label="Select a QR image, then press Scan QR"
+        onDecoded={(raw) => {
+          const ids = idsFromQr(raw);
+          if (!ids.claimId) {
+            setError('That QR did not contain a claim ID.');
+            return;
+          }
+          setClaimId(ids.claimId);
+          loadClaim(ids.claimId);
+        }}
+      />
+
+      {loading && <p className="mt-4">Loading claim...</p>}
+      {error && <p className="mt-4 text-red-700">{error}</p>}
+      {notice && <p className="mt-4 text-sm text-blue-700">{notice}</p>}
+
+      {claim && (
+        <article className="mt-6 space-y-4 border-t pt-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1 text-sm">
+              <p className="break-all font-mono">Claim: {claim.caseId}</p>
+              <p>Policy: {claim.policyId || 'N/A'}</p>
+              <p>Category: {claim.category || 'N/A'}</p>
+              <p>Status: {claim.status || 'N/A'}</p>
+              <p className="break-all">Reporter wallet: {claim.reporter || 'N/A'}</p>
+              <p className="break-all">Acceptor wallet: {claim.acceptorAddress || 'N/A'}</p>
+              <p className="break-all font-mono">
+                Evidence hash: {claim.evidenceHash || 'Not recorded'}
+              </p>
+              <p className="break-all font-mono">
+                Transaction: {claim.txHash || 'Not submitted on-chain'}
+              </p>
+              {claim.comment && <p className="whitespace-pre-wrap">{claim.comment}</p>}
+              {claim.location && (
+                <p>
+                  Location: {claim.location.lat}, {claim.location.lng}
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={checkIntegrity}
+                className="rounded border px-3 py-2"
+              >
+                Check image integrity
+              </button>
+              <button
+                type="button"
+                disabled={downloading}
+                onClick={downloadEvidenceZip}
+                className="rounded bg-indigo-600 px-3 py-2 text-white disabled:opacity-50"
+              >
+                {downloading ? 'Preparing ZIP...' : 'Download evidence ZIP'}
+              </button>
+            </div>
+          </div>
+
+          {integrity && (
+            <section className="rounded border p-3">
+              <h3 className="font-semibold">Integrity results</h3>
+              {integrity.map((result) => (
+                <p key={result.imageId} className="break-all text-sm">
+                  {result.imageId}: <strong>{result.status}</strong>
+                  {result.sha256 ? ` — SHA-256 ${result.sha256}` : ''}
+                </p>
+              ))}
+            </section>
+          )}
+
+          <section>
+            <h3 className="font-semibold">Claim photos</h3>
+            {renderImages(claim.photos)}
+          </section>
+
+          {(claim.evidences || []).map((item) => (
+            <section key={item.evidenceId} className="border-t pt-4">
+              <h3 className="break-all font-semibold">Evidence: {item.evidenceId}</h3>
+              <p className="whitespace-pre-wrap text-sm">{item.comment}</p>
+              <p className="break-all font-mono text-xs">
+                Transaction: {item.txHash || 'Not submitted on-chain'}
+              </p>
+              {renderImages(item.photos)}
+            </section>
+          ))}
+        </article>
+      )}
+    </main>
+  );
+}
+
+function AuthorizedImage({ photo, index }) {
+  const [url, setUrl] = useState('');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let objectUrl;
+
+    async function load() {
+      try {
+        const response = await privateFetch(photo.url);
+        if (!response.ok) throw new Error('Image access denied.');
+
+        objectUrl = URL.createObjectURL(await response.blob());
+        setUrl(objectUrl);
+      } catch (loadError) {
+        setError(loadError.message);
+      }
+    }
+
+    load();
+    return () => {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [photo.url]);
+
+  if (error) return <p className="text-sm text-red-600">{error}</p>;
+  if (!url) return <p className="text-sm text-gray-500">Loading image...</p>;
+
+  return (
+    <a href={url} target="_blank" rel="noreferrer" title="Open image preview">
+      <img
+        src={url}
+        alt={`Evidence image ${index + 1}`}
+        className="h-40 w-full cursor-zoom-in rounded border object-cover"
+      />
+    </a>
+  );
+}

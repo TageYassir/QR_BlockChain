@@ -4,6 +4,7 @@ require('dotenv').config({
 
 const express = require('express');
 const multer = require('multer');
+const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
 const { ObjectId } = require('mongodb');
@@ -120,6 +121,10 @@ async function storePhotos(files, body, metadata = {}) {
     const originalName = path.basename(file.originalname || 'evidence-image');
     const filename = `${uuidv4()}-${originalName.replace(/[^\w.-]/g, '_')}`;
     const meta = parseJsonField(body[`meta[${index}]`], {});
+    const sha256 = crypto
+      .createHash('sha256')
+      .update(file.buffer)
+      .digest('hex');
     const clientHash =
       metadata.clientHashes && metadata.clientHashes[index]
         ? metadata.clientHashes[index].hash
@@ -127,7 +132,7 @@ async function storePhotos(files, body, metadata = {}) {
 
     const stream = getBucket().openUploadStreamWithId(id, filename, {
       contentType: file.mimetype,
-      metadata: { ...meta, fileHash: clientHash },
+      metadata: { ...meta, sha256 },
     });
 
     await new Promise((resolve, reject) => {
@@ -142,6 +147,7 @@ async function storePhotos(files, body, metadata = {}) {
       filename,
       contentType: file.mimetype,
       fileHash: clientHash,
+      sha256,
       metadata: meta,
     });
   }
@@ -359,15 +365,84 @@ app.get('/api/claims', authenticate, async (req, res) => {
   }
 });
 
+async function hashGridFsFile(id) {
+  const hash = crypto.createHash('sha256');
+  const stream = getBucket().openDownloadStream(id);
+
+  for await (const chunk of stream) {
+    hash.update(chunk);
+  }
+
+  return hash.digest('hex');
+}
+
+app.get('/api/claims/:id/integrity', authenticate, async (req, res) => {
+  try {
+    const claim = await getDb()
+      .collection('claims')
+      .findOne({ caseId: req.params.id });
+
+    if (!claim) {
+      return res.status(404).json({ ok: false, error: 'Claim not found' });
+    }
+    if (!canViewClaim(req.auth, claim)) {
+      return res.status(403).json({ ok: false, error: 'Not authorized' });
+    }
+
+    const evidences = await getDb()
+      .collection('evidences')
+      .find({ claimId: claim.caseId })
+      .toArray();
+
+    const records = [
+      { photos: claim.photos || [] },
+      ...evidences.map((item) => ({ photos: item.photos || [] })),
+    ];
+    const results = [];
+
+    for (const record of records) {
+      for (const photo of record.photos) {
+        if (!ObjectId.isValid(photo.id)) {
+          results.push({
+            imageId: photo.id || 'unknown',
+            status: 'invalid-reference',
+          });
+          continue;
+        }
+
+        if (!photo.sha256) {
+          results.push({
+            imageId: photo.id,
+            status: 'no-server-hash-recorded',
+          });
+          continue;
+        }
+
+        const actual = await hashGridFsFile(new ObjectId(photo.id));
+        results.push({
+          imageId: photo.id,
+          sha256: actual,
+          status: actual === photo.sha256 ? 'match' : 'mismatch',
+        });
+      }
+    }
+
+    return res.json({ ok: true, results });
+  } catch (error) {
+    console.error('Integrity check failed:', error);
+    return res.status(503).json({
+      ok: false,
+      error: 'Could not check integrity',
+    });
+  }
+});
+
 app.get('/api/invitations', authenticate, async (req, res) => {
   try {
     const invitations = await getDb()
       .collection('claims')
       .find(
-        {
-          acceptorAddress: req.auth.address,
-          status: 'pending',
-        },
+        { acceptorAddress: req.auth.address },
         {
           projection: {
             _id: 0,
@@ -376,19 +451,72 @@ app.get('/api/invitations', authenticate, async (req, res) => {
             category: 1,
             createdAt: 1,
             status: 1,
+            invitationStatus: 1,
+            invitationRespondedAt: 1,
           },
         }
       )
       .sort({ createdAt: -1 })
       .toArray();
 
-    return res.json({ ok: true, invitations });
+    return res.json({
+      ok: true,
+      invitations: invitations.map((claim) => ({
+        ...claim,
+        invitationStatus: claim.invitationStatus || 'pending',
+      })),
+    });
   } catch (error) {
     console.error('Could not load invitations:', error.message || error);
     return res.status(503).json({
       ok: false,
       error: 'Could not load invitations',
     });
+  }
+});
+
+app.post('/api/invitations/:caseId/respond', authenticate, async (req, res) => {
+  const response = req.body.response;
+
+  if (!['accepted', 'declined'].includes(response)) {
+    return res.status(400).json({
+      ok: false,
+      error: 'Response must be accepted or declined',
+    });
+  }
+
+  try {
+    const result = await getDb().collection('claims').updateOne(
+      {
+        caseId: req.params.caseId,
+        acceptorAddress: req.auth.address,
+      },
+      {
+        $set: {
+          invitationStatus: response,
+          invitationRespondedAt: new Date(),
+        },
+      }
+    );
+
+    if (!result.matchedCount) {
+      return res.status(404).json({
+        ok: false,
+        error: 'Invitation not found for this wallet',
+      });
+    }
+
+    await getDb().collection('securityEvents').insertOne({
+      event: `invitation_${response}`,
+      caseId: req.params.caseId,
+      wallet: req.auth.address,
+      occurredAt: new Date(),
+    });
+
+    return res.json({ ok: true, invitationStatus: response });
+  } catch (error) {
+    console.error('Invitation response failed:', error);
+    return res.status(503).json({ ok: false, error: 'Could not save response' });
   }
 });
 
