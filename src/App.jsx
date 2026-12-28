@@ -6,6 +6,7 @@ import HistoryPage from './History/page.jsx';
 import GlobalClaimsPage from './GlobalClaims/page.jsx';
 import EvidencePage from './Evidence/page.jsx';
 import EvidenceUploadPage from './EvidenceUpload/page.jsx';
+import { clearLogin } from './auth';
 
 export default function App() {
   const initialEvidenceId = new URLSearchParams(window.location.search).get('evidence');
@@ -42,6 +43,12 @@ export default function App() {
     }
   };
 
+  const handleLogout = () => {
+    clearLogin();
+    setUserAddress(null);
+    navigate('welcome');
+  };
+
   return (
     <div className="min-h-screen bg-gray-50 flex flex-col font-sans text-gray-800">
       <header className="bg-indigo-600 text-white p-4 shadow-md relative">
@@ -55,12 +62,12 @@ export default function App() {
               <button onClick={() => navigate('evidence-upload')} className="hover:text-indigo-200">Add Evidence</button>
             </>
           )}
-          
+
           <button onClick={() => navigate('global')} className="hover:text-indigo-200">Global Ledger</button>
           {!userAddress ? (
             <button onClick={() => navigate('login')} className="hover:text-indigo-200">Login</button>
           ) : (
-            <button onClick={() => { setUserAddress(null); navigate('welcome'); }} className="hover:text-indigo-200">Logout</button>
+            <button onClick={handleLogout} className="hover:text-indigo-200">Logout</button>
           )}
         </nav>
         <button
@@ -85,11 +92,11 @@ export default function App() {
               </>
             )}
             <button onClick={() => navigate('global')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">Global Ledger</button>
-            
+
             {!userAddress ? (
               <button onClick={() => navigate('login')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">Login</button>
             ) : (
-              <button onClick={() => { setUserAddress(null); navigate('welcome'); }} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">Logout</button>
+              <button onClick={handleLogout} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">Logout</button>
             )}
           </div>
         )}
@@ -103,9 +110,8 @@ export default function App() {
         {currentPage === 'global' && <GlobalClaimsPage onNavigate={navigate} userAddress={userAddress} />}
         {currentPage === 'evidence' && <EvidencePage claimId={currentClaimId} />}
         {currentPage === 'evidence-upload' && <EvidenceUploadPage onNavigate={navigate} userAddress={userAddress} claimId={currentClaimId} />}
-        
       </main>
-      
+
       <footer className="bg-gray-200 text-center p-4 text-xs text-gray-500 mt-auto">
         &copy; {new Date().getFullYear()} Supply Chain Tracking System with QR Codes.
       </footer>

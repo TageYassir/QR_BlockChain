@@ -1,6 +1,7 @@
 import { useState, useEffect, Suspense, lazy } from 'react';
 import { ethers } from 'ethers';
 import { getContract } from '../eth/contract';
+import { privateFetch } from '../auth';
 import ImageUploader from '../components/ImageUploader';
 
 const MapDisplay = lazy(() => import('../components/MapDisplay'));
@@ -50,7 +51,6 @@ export default function ClaimPage({ userAddress, onNavigate }) {
       alert('Please enter a valid wallet address for the claim acceptor');
       return;
     }
-    // Confirmation for number of photos as requested
     if (!window.confirm(`Are you sure? You are submitting exactly ${photos.length} photo(s).`)) return;
 
     setSubmitting(true);
@@ -79,7 +79,6 @@ export default function ClaimPage({ userAddress, onNavigate }) {
         fd.append('lat', location[0]);
         fd.append('lng', location[1]);
       }
-      fd.append('reporter', reporter);
       fd.append('evidenceHash', evidenceHash);
       fd.append('metadata', JSON.stringify({
         clientHashes,
@@ -95,13 +94,10 @@ export default function ClaimPage({ userAddress, onNavigate }) {
         fd.append(`meta[${i}]`, JSON.stringify({ pins: p.pins || [], type: p.type || 'unknown' }));
       });
 
-      // Try to POST to backend API
-      const API_BASE = import.meta.env.VITE_API_BASE || 'http://127.0.0.1:4000';
+      // POST to backend (authenticated)
       try {
         setStatus('Uploading to backend...');
-        const headers = {};
-        if (reporter) headers['x-user-address'] = reporter;
-        const res = await fetch(`${API_BASE}/api/claims`, { method: 'POST', body: fd, headers });
+        const res = await privateFetch('/api/claims', { method: 'POST', body: fd });
         if (!res.ok) {
           const txt = await res.text();
           throw new Error(txt || `HTTP ${res.status}`);
@@ -118,10 +114,12 @@ export default function ClaimPage({ userAddress, onNavigate }) {
             const receipt = await tx.wait();
             console.log('Claim tx receipt', receipt);
             setStatus(`Claim published on-chain: ${receipt.transactionHash}`);
-            // optionally notify backend of txHash
             try {
-              const API_BASE2 = import.meta.env.VITE_API_BASE || 'http://127.0.0.1:4000';
-              await fetch(`${API_BASE2}/api/claims/${encodeURIComponent(caseId)}/tx`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ txHash: receipt.transactionHash }) });
+              await privateFetch(`/api/claims/${encodeURIComponent(caseId)}/tx`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ txHash: receipt.transactionHash }),
+              });
             } catch (e) {
               // ignore
             }
@@ -129,14 +127,12 @@ export default function ClaimPage({ userAddress, onNavigate }) {
         } catch (err) {
           console.warn('MetaMask publish failed', err);
         }
-        // server returns qr as data URL; if not, generate one that links to evidence view
         const qr = body.qr || `https://api.qrserver.com/v1/create-qr-code/?size=400x400&data=${encodeURIComponent(`${window.location.origin}/?evidence=${caseId}`)}`;
         setQrCode(qr);
         alert('Claim submitted successfully. Case ID: ' + caseId);
         if (onNavigate) onNavigate('evidence', { claimId: caseId });
       } catch (apiErr) {
         console.warn('Backend submit failed, falling back to mock', apiErr);
-        // Fallback to previous mock behavior so user isn't blocked
         const fakeCaseId = `C-${Math.floor(Math.random() * 10000)}`;
         setStatus(`Success! Case ID: ${fakeCaseId} (local fallback)`);
         const dataUrl = encodeURIComponent(`${window.location.origin}/?evidence=${fakeCaseId}`);
@@ -208,7 +204,6 @@ export default function ClaimPage({ userAddress, onNavigate }) {
         <div>
           <label className="block text-sm font-semibold text-gray-700 mb-1">Evidence Photos (Papers & IDs)</label>
           <div className="bg-gray-50 border-2 border-dashed border-gray-300 rounded-xl p-4">
-             {/* Note: Assuming ImageUploader is adapted or standard for this */}
              <ImageUploader value={photos} onChange={setPhotos} />
              <p className="text-xs text-gray-500 mt-2 text-center">
                Upload images of written paper reports and machine/vehicle IDs. Previews will display above.
@@ -229,7 +224,7 @@ export default function ClaimPage({ userAddress, onNavigate }) {
                     <MapDisplay position={location} locked={true} />
                   </Suspense>
                 </div>
-                <div className="absolute inset-0 z-10 bg-transparent"></div> {/* Forces map to be read-only on click */}
+                <div className="absolute inset-0 z-10 bg-transparent"></div>
               </div>
             ) : (
               <p className="text-sm text-gray-500 py-4 text-center flex items-center justify-center">
@@ -255,7 +250,7 @@ export default function ClaimPage({ userAddress, onNavigate }) {
           </button>
         </div>
       </form>
-      
+
       {status && (
         <div className="mt-6 p-4 bg-blue-50 border-l-4 border-blue-500 rounded text-sm text-blue-800 font-medium">
           {status}

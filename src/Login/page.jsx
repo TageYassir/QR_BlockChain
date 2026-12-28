@@ -1,59 +1,47 @@
 import React, { useState } from 'react';
-import { ethers } from 'ethers';
+import { loginWithWallet } from '../auth';
 
 export default function LoginPage({ onNavigate, onLogin }) {
   const [address, setAddress] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  async function connectMetaMask(e) {
-    e && e.preventDefault();
+  async function connect(event) {
+    event.preventDefault();
     setError('');
-    if (!window.ethereum) {
-      setError('MetaMask not detected. Please install MetaMask and try again.');
-      return;
-    }
+    setLoading(true);
 
     try {
-      setLoading(true);
-      const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
-      const acct = accounts && accounts[0];
-      if (!acct) throw new Error('No accounts returned');
-      setAddress(acct);
-      onLogin(acct);
+      const verifiedAddress = await loginWithWallet();
+      setAddress(verifiedAddress);
+      onLogin(verifiedAddress);
       onNavigate('welcome');
     } catch (err) {
-      console.error(err);
-      setError(err.message || 'Failed to connect to MetaMask');
+      setError(err.message || 'Wallet login failed');
     } finally {
       setLoading(false);
     }
   }
 
   return (
-    <div className="w-full max-w-md bg-white p-8 rounded-2xl shadow-lg mx-auto mt-10">
-      <h2 className="text-2xl font-bold text-gray-800 mb-6 text-center">Connect with MetaMask</h2>
+    <div className="mx-auto mt-10 w-full max-w-md rounded-2xl bg-white p-8 shadow-lg">
+      <h2 className="mb-6 text-center text-2xl font-bold">Sign in with wallet</h2>
 
-      {error && <div className="mb-4 text-sm text-red-600">{error}</div>}
+      {error && <p className="mb-4 text-sm text-red-600">{error}</p>}
 
-      <form onSubmit={connectMetaMask} className="space-y-5">
-        <div>
-          <label className="block text-sm font-semibold text-gray-700 mb-1">Wallet Address</label>
-          <input
-            type="text"
-            value={address}
-            readOnly
-            placeholder="Not connected"
-            className="w-full border border-gray-300 rounded-lg px-4 py-2 bg-gray-50"
-          />
-        </div>
-
+      <form onSubmit={connect} className="space-y-4">
+        <input
+          value={address}
+          readOnly
+          placeholder="Wallet not verified"
+          className="w-full rounded border px-4 py-2"
+        />
         <button
-          onClick={connectMetaMask}
+          type="submit"
           disabled={loading}
-          className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold shadow-md transition-colors disabled:opacity-50"
+          className="w-full rounded bg-indigo-600 px-4 py-3 font-semibold text-white disabled:opacity-50"
         >
-          {loading ? 'Connecting...' : 'Connect MetaMask'}
+          {loading ? 'Sign the login message in MetaMask' : 'Connect and verify'}
         </button>
       </form>
     </div>

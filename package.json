@@ -16,6 +16,7 @@
     "ethers": "^6.16.0",
     "ipfs-http-client": "^60.0.1",
     "leaflet": "^1.9.4",
+    "mongodb": "^8.0.0",
     "react": "^19.2.5",
     "react-dom": "^19.2.5",
     "react-leaflet": "^5.0.0"
@@ -23,13 +24,13 @@
   "devDependencies": {
     "@nomicfoundation/hardhat-toolbox": "^7.0.0",
     "@vitejs/plugin-react": "^6.0.1",
+    "autoprefixer": "^10.4.14",
     "hardhat": "^3.4.4",
+    "postcss": "^8.4.24",
     "prettier": "^3.8.3",
     "prettier-plugin-solidity": "^2.3.1",
     "solhint": "^6.2.1",
-    "vite": "^8.0.10",
     "tailwindcss": "^3.4.8",
-    "postcss": "^8.4.24",
-    "autoprefixer": "^10.4.14"
+    "vite": "^8.0.10"
   }
 }
