@@ -3,6 +3,25 @@ import ImageUploader from '../components/ImageUploader';
 import { privateFetch } from '../auth';
 import { getContract } from '../eth/contract';
 import { ethers } from 'ethers';
+import QrImagePicker from '../components/QrImagePicker';
+
+function qrValue(raw, key) {
+  const value = String(raw || '').trim();
+
+  try {
+    const url = new URL(value, window.location.origin);
+    const fromQuery = url.searchParams.get(key);
+    if (fromQuery) return fromQuery;
+    if (url.searchParams.has('evidence') || url.searchParams.has('claim')) return '';
+  } catch {
+    // Support QR codes containing a raw ID or query text.
+  }
+
+  const match = value.match(new RegExp(`(?:[?&]|^)${key}=([^&]+)`));
+  if (match) return decodeURIComponent(match[1]);
+  if (/(?:[?&]|^)(?:evidence|claim)=/.test(value)) return '';
+  return value;
+}
 
 export default function EvidenceUploadPage({
   onNavigate,
@@ -15,6 +34,7 @@ export default function EvidenceUploadPage({
   const [photos, setPhotos] = useState([]);
   const [location, setLocation] = useState(null);
   const [status, setStatus] = useState('');
+  const [qrStatus, setQrStatus] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -146,14 +166,29 @@ export default function EvidenceUploadPage({
               linkedEvidenceId.trim()
             );
             const receipt = await tx.wait();
+            if (!receipt || Number(receipt.status) !== 1) {
+              throw new Error('The evidence transaction did not confirm.');
+            }
 
-            await privateFetch(
+            const txHash = receipt.hash || receipt.transactionHash;
+            if (!txHash) {
+              throw new Error('The evidence confirmed, but no transaction hash was returned.');
+            }
+
+            const savedResponse = await privateFetch(
               `/api/evidences/${encodeURIComponent(body.evidenceId)}/tx`,
               {
                 method: 'POST',
-                body: JSON.stringify({ txHash: receipt.hash }),
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ txHash }),
               }
             );
+            const savedBody = await savedResponse.json();
+            if (!savedResponse.ok || !savedBody.ok) {
+              throw new Error(
+                'Evidence is on-chain, but the app could not save its transaction hash.'
+              );
+            }
 
             setStatus('Evidence saved and transaction recorded.');
           }
@@ -197,6 +232,18 @@ export default function EvidenceUploadPage({
         </div>
 
         <div>
+          <QrImagePicker
+            label="Claim QR image"
+            onDecoded={(value) => {
+              const id = qrValue(value, 'claim') || qrValue(value, 'evidence');
+              setTargetClaimId(id);
+              setQrStatus('Claim QR decoded.');
+              setError('');
+            }}
+          />
+        </div>
+
+        <div>
           <label className="mb-2 block text-sm font-semibold">Claim ID</label>
           <input
             value={targetClaimId}
@@ -204,6 +251,24 @@ export default function EvidenceUploadPage({
             required
             className="w-full rounded-lg border px-4 py-2"
             placeholder="Enter claim ID"
+          />
+        </div>
+
+        <div>
+          <QrImagePicker
+            label="Previous evidence QR image (optional)"
+            onDecoded={(value) => {
+              const id = qrValue(value, 'evidence');
+              setLinkedEvidenceId(id);
+
+              const linkedClaim = qrValue(value, 'claim');
+              if (linkedClaim && linkedClaim !== value) {
+                setTargetClaimId(linkedClaim);
+              }
+
+              setQrStatus('Evidence QR decoded.');
+              setError('');
+            }}
           />
         </div>
 
@@ -255,6 +320,7 @@ export default function EvidenceUploadPage({
         {status && (
           <p className="rounded bg-blue-50 p-3 text-sm text-blue-800">{status}</p>
         )}
+        {qrStatus && <p className="text-sm text-green-700">{qrStatus}</p>}
         {error && (
           <p className="rounded bg-red-50 p-3 text-sm text-red-700">{error}</p>
         )}

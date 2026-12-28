@@ -15,6 +15,7 @@
   "dependencies": {
     "ethers": "^6.16.0",
     "ipfs-http-client": "^60.0.1",
+    "jsqr": "^1.4.0",
     "leaflet": "^1.9.4",
     "mongodb": "^8.0.0",
     "react": "^19.2.5",

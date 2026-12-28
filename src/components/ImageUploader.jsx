@@ -1,6 +1,7 @@
 import { useState } from 'react';
 
 export default function ImageUploader({ value = [], onChange }) {
+  const [preview, setPreview] = useState('');
   // editing/pinning removed per UX request
 
   function handleFiles(e) {
@@ -38,7 +39,12 @@ export default function ImageUploader({ value = [], onChange }) {
       <div className="grid grid-cols-3 gap-2 mt-2">
         {(value || []).map((it, i) => (
           <div key={i} className="relative border rounded overflow-hidden">
-            <img src={it.preview || it.url} alt={`photo-${i}`} className="object-cover w-full h-28"/>
+            <img
+              src={it.preview || it.url}
+              alt={`photo-${i}`}
+              onClick={() => setPreview(it.preview || it.url)}
+              className="h-28 w-full cursor-zoom-in object-cover"
+            />
             <div className="absolute top-1 right-1 flex space-x-1">
               <button type="button" onClick={() => removeItem(i)} className="bg-white px-2 py-1 rounded text-xs">Remove</button>
             </div>
@@ -51,6 +57,30 @@ export default function ImageUploader({ value = [], onChange }) {
       </div>
 
       {/* Image editing/annotating removed */}
+
+      {preview && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          onClick={() => setPreview('')}
+        >
+          <div className="max-h-full max-w-4xl" onClick={(event) => event.stopPropagation()}>
+            <button
+              type="button"
+              onClick={() => setPreview('')}
+              className="mb-2 rounded bg-white px-3 py-1 text-sm"
+            >
+              Close
+            </button>
+            <img
+              src={preview}
+              alt="Full-size upload preview"
+              className="max-h-[80vh] max-w-full object-contain"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

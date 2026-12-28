@@ -22,23 +22,46 @@ export default function ClaimPage({ userAddress, onNavigate }) {
     setReporter(userAddress || '');
   }, [userAddress]);
 
-  useEffect(() => {
-    if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => setLocation([pos.coords.latitude, pos.coords.longitude]),
-        (err) => console.warn('Geolocation error', err),
-        { enableHighAccuracy: true, timeout: 10000 }
-      );
-    }
-  }, []);
-
   async function computeFileHash(file) {
     const ab = await file.arrayBuffer();
     return ethers.keccak256(new Uint8Array(ab));
   }
 
+  function authorizeLocation() {
+    if (!navigator.geolocation) {
+      setStatus('This browser does not support location access.');
+      return;
+    }
+
+    setStatus('Requesting location permission...');
+
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        setLocation([position.coords.latitude, position.coords.longitude]);
+        setStatus('Location authorized and captured.');
+      },
+      (error) => {
+        setLocation(null);
+        setStatus(
+          error.code === error.PERMISSION_DENIED
+            ? 'Location permission is required to submit a claim. Allow it in your browser settings, then try again.'
+            : error.message || 'Could not get your location. Please try again.'
+        );
+      },
+      { enableHighAccuracy: true, timeout: 15000 }
+    );
+  }
+
   async function handleSubmit(e) {
     e.preventDefault();
+    if (
+      !location ||
+      !Number.isFinite(location[0]) ||
+      !Number.isFinite(location[1])
+    ) {
+      setStatus('Authorize and capture your location before submitting the claim.');
+      return;
+    }
     if (!photos.length) {
       alert('Please upload at least one photo');
       return;
@@ -108,24 +131,38 @@ export default function ClaimPage({ userAddress, onNavigate }) {
         // Attempt to publish on-chain via user's MetaMask signer
         try {
           const contract = await getContract({ wantWrite: true });
-          if (contract) {
-            setStatus('Submitting on-chain via MetaMask...');
-            const tx = await contract.submitClaim(caseId, policyId, evidenceHash, '', acceptorAddress.trim());
-            const receipt = await tx.wait();
-            console.log('Claim tx receipt', receipt);
-            setStatus(`Claim published on-chain: ${receipt.transactionHash}`);
-            try {
-              await privateFetch(`/api/claims/${encodeURIComponent(caseId)}/tx`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ txHash: receipt.transactionHash }),
-              });
-            } catch (e) {
-              // ignore
-            }
+          setStatus('Submitting on-chain via MetaMask...');
+          const tx = await contract.submitClaim(caseId, policyId, evidenceHash, '', acceptorAddress.trim());
+          const receipt = await tx.wait();
+          if (!receipt || Number(receipt.status) !== 1) {
+            throw new Error('The claim transaction did not confirm.');
           }
+
+          const txHash = receipt.hash || receipt.transactionHash;
+          if (!txHash) {
+            throw new Error('The claim confirmed, but no transaction hash was returned.');
+          }
+
+          const savedResponse = await privateFetch(
+            `/api/claims/${encodeURIComponent(caseId)}/tx`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ txHash }),
+            }
+          );
+          const savedBody = await savedResponse.json();
+
+          if (!savedResponse.ok || !savedBody.ok) {
+            throw new Error(
+              'Claim is on-chain, but the app could not save its transaction hash.'
+            );
+          }
+
+          setStatus(`Claim published on-chain: ${txHash}`);
         } catch (err) {
           console.warn('MetaMask publish failed', err);
+          setStatus(`Claim was saved, but blockchain publishing or transaction recording failed: ${err.message || 'unknown error'}`);
         }
         const qr = body.qr || `https://api.qrserver.com/v1/create-qr-code/?size=400x400&data=${encodeURIComponent(`${window.location.origin}/?evidence=${caseId}`)}`;
         setQrCode(qr);
@@ -233,6 +270,13 @@ export default function ClaimPage({ userAddress, onNavigate }) {
               </p>
             )}
           </div>
+          <button
+            type="button"
+            onClick={authorizeLocation}
+            className="mt-3 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
+          >
+            Authorize location
+          </button>
         </div>
 
         <div>

@@ -6,6 +6,7 @@ import HistoryPage from './History/page.jsx';
 import GlobalClaimsPage from './GlobalClaims/page.jsx';
 import EvidencePage from './Evidence/page.jsx';
 import EvidenceUploadPage from './EvidenceUpload/page.jsx';
+import InvitationsPage from './Invitations/page.jsx';
 import { clearLogin } from './auth';
 
 export default function App() {
@@ -59,6 +60,7 @@ export default function App() {
             <>
               <button onClick={() => navigate('claim')} className="hover:text-indigo-200">New Claim</button>
               <button onClick={() => navigate('history')} className="hover:text-indigo-200">My History</button>
+              <button onClick={() => navigate('invitations')} className="hover:text-indigo-200">Pending Invitations</button>
               <button onClick={() => navigate('evidence-upload')} className="hover:text-indigo-200">Add Evidence</button>
             </>
           )}
@@ -88,6 +90,7 @@ export default function App() {
               <>
                 <button onClick={() => navigate('claim')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">New Claim</button>
                 <button onClick={() => navigate('history')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">My History</button>
+                <button onClick={() => navigate('invitations')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">Pending Invitations</button>
                 <button onClick={() => navigate('evidence-upload')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">Add Evidence</button>
               </>
             )}
@@ -107,6 +110,7 @@ export default function App() {
         {currentPage === 'login' && <LoginPage onNavigate={navigate} onLogin={setUserAddress} />}
         {currentPage === 'claim' && <ClaimPage onNavigate={navigate} userAddress={userAddress} />}
         {currentPage === 'history' && <HistoryPage userAddress={userAddress} onNavigate={navigate} />}
+        {currentPage === 'invitations' && <InvitationsPage onNavigate={navigate} />}
         {currentPage === 'global' && <GlobalClaimsPage onNavigate={navigate} userAddress={userAddress} />}
         {currentPage === 'evidence' && <EvidencePage claimId={currentClaimId} />}
         {currentPage === 'evidence-upload' && <EvidenceUploadPage onNavigate={navigate} userAddress={userAddress} claimId={currentClaimId} />}

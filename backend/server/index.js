@@ -359,6 +359,39 @@ app.get('/api/claims', authenticate, async (req, res) => {
   }
 });
 
+app.get('/api/invitations', authenticate, async (req, res) => {
+  try {
+    const invitations = await getDb()
+      .collection('claims')
+      .find(
+        {
+          acceptorAddress: req.auth.address,
+          status: 'pending',
+        },
+        {
+          projection: {
+            _id: 0,
+            caseId: 1,
+            policyId: 1,
+            category: 1,
+            createdAt: 1,
+            status: 1,
+          },
+        }
+      )
+      .sort({ createdAt: -1 })
+      .toArray();
+
+    return res.json({ ok: true, invitations });
+  } catch (error) {
+    console.error('Could not load invitations:', error.message || error);
+    return res.status(503).json({
+      ok: false,
+      error: 'Could not load invitations',
+    });
+  }
+});
+
 app.get('/api/claims/:id', authenticate, async (req, res) => {
   try {
     const claim = await getDb()
