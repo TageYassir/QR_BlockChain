@@ -84,6 +84,35 @@ export async function privateFetch(path, options = {}) {
   return response;
 }
 
+export async function auditOnce(action, claimId, evidenceId = '') {
+  const key = `chainclaim-audit:${action}:${claimId}:${evidenceId}`;
+
+  if (sessionStorage.getItem(key)) return;
+
+  const eventKey = crypto.randomUUID();
+  sessionStorage.setItem(key, eventKey);
+
+  try {
+    const response = await privateFetch('/api/audit/events', {
+      method: 'POST',
+      body: JSON.stringify({
+        action,
+        claimId,
+        evidenceId: evidenceId || undefined,
+        eventKey,
+      }),
+    });
+
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw new Error(body.error || 'Could not record audit event');
+    }
+  } catch (error) {
+    sessionStorage.removeItem(key);
+    throw error;
+  }
+}
+
 export function privateUpload(path, formData, requestId, onProgress) {
   const token = getToken();
   if (!token) return Promise.reject(new Error('Login required'));

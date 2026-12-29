@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import JSZip from 'jszip';
 import QrImagePicker from '../components/QrImagePicker';
 import ChainStatus from '../components/ChainStatus';
-import { privateFetch } from '../auth';
+import { auditOnce, privateFetch } from '../auth';
 
 function idsFromQr(raw) {
   const value = String(raw || '').trim();
@@ -165,6 +165,16 @@ export default function EvidenceViewerPage({ claimId: initialClaimId = '' }) {
           createdAt: item.createdAt || null,
           photos: item.photos || [],
         });
+      }
+
+      for (const record of records) {
+        if (record.photos.length) {
+          await auditOnce(
+            'image_downloaded',
+            claim.caseId,
+            record.recordId === claim.caseId ? '' : record.recordId
+          );
+        }
       }
 
       for (const record of records) {

@@ -1101,13 +1101,6 @@ app.get('/api/storage/:id', authenticate, async (req, res) => {
       return res.status(404).json({ ok: false, error: 'Image not found' });
     }
 
-    await recordAuditEvent({
-      wallet: req.auth.address,
-      action: 'image_downloaded',
-      claimId: owningClaim.caseId,
-      evidenceId: owningEvidence?.evidenceId || null,
-    });
-
     res.setHeader('Content-Type', file.contentType || 'application/octet-stream');
     res.setHeader('Content-Disposition', 'inline');
     res.setHeader('Cache-Control', 'private, no-store');
