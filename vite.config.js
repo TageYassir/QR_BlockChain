@@ -1,10 +1,14 @@
 import { defineConfig } from 'vite';
 
+const apiProxyTarget =
+  process.env.VITE_PROXY_TARGET || 'http://127.0.0.1:4000';
+
 export default defineConfig({
   server: {
+    host: '0.0.0.0',
     proxy: {
-      '/api': 'http://127.0.0.1:4001',
-      '/storage': 'http://127.0.0.1:4001'
-    }
-  }
+      '/api': apiProxyTarget,
+      '/storage': apiProxyTarget,
+    },
+  },
 });

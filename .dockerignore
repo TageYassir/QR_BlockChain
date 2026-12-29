@@ -1,0 +1,34 @@
+# Git and editor files
+.git
+.vscode/
+.idea/
+
+# JavaScript dependencies and build output
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+.cache/
+.cache
+
+# Local environment secrets
+.env
+.env.*
+.env.local
+.env.*.local
+
+# Backend generated artifacts and runtime data
+backend/artifacts/
+backend/build-info/
+artifacts/
+build-info/
+cache/
+storage/
+
+# Python and OS generated files
+.venv/
+*.pyc
+__pycache__/
+.pytest_cache/
+.DS_Store
+*.log

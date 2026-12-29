@@ -1,0 +1,118 @@
+services:
+  mongo:
+    image: mongo:8
+    restart: unless-stopped
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --eval \"db.adminCommand('ping').ok\" | grep -q 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  hardhat:
+    build: .
+    restart: unless-stopped
+    command:
+      [
+        "npx",
+        "hardhat",
+        "--config",
+        "hardhat.config.cjs",
+        "node",
+        "--hostname",
+        "0.0.0.0"
+      ]
+    ports:
+      - "127.0.0.1:8545:8545"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:8545',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',method:'eth_chainId',params:[],id:1})}).then(async r=>{const j=await r.json();process.exit(j.result==='0x7a69'?0:1)}).catch(()=>process.exit(1))"
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  deploy:
+    build: .
+    restart: "no"
+    depends_on:
+      hardhat:
+        condition: service_healthy
+    command:
+      [
+        "sh",
+        "-c",
+        "npm run hardhat -- --config ./hardhat.config.cjs compile && node ./docker/deploy-contract.cjs"
+      ]
+    environment:
+      WEB3_PROVIDER: http://hardhat:8545
+    volumes:
+      - deployment-data:/deployment-state
+      - contract-artifacts:/app/backend/artifacts
+
+  backend:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      mongo:
+        condition: service_healthy
+      deploy:
+        condition: service_completed_successfully
+    command:
+      [
+        "sh",
+        "-c",
+        "until [ -s /deployment-state/deployments.json ]; do sleep 1; done; cp /deployment-state/deployments.json /app/backend/deployments.json; exec npm --prefix backend start"
+      ]
+    environment:
+      PORT: "4000"
+      MONGODB_URI: mongodb://mongo:27017
+      MONGODB_DB: qr_blockchain
+      WEB3_PROVIDER: http://hardhat:8545
+      CHAIN_ID: "31337"
+      ENABLE_RELAYER: "false"
+      RELAYER_PRIVATE_KEY: ""
+      CONTRACT_ADDRESS: ""
+      JWT_SECRET: local-only-change-this-before-any-shared-use
+      DEPLOYMENTS_PATH: /deployment-state/deployments.json
+    ports:
+      - "127.0.0.1:4000:4000"
+    volumes:
+      - deployment-data:/deployment-state:ro
+      - contract-artifacts:/app/backend/artifacts:ro
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4000/api/contract-address').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  frontend:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    command: ["npm", "run", "dev", "--", "--host", "0.0.0.0"]
+    environment:
+      VITE_API_BASE: http://127.0.0.1:4000
+      VITE_RPC_URL: http://127.0.0.1:8545
+      VITE_CONTRACT_ADDRESS: ""
+      VITE_PROXY_TARGET: http://backend:4000
+    ports:
+      - "127.0.0.1:5173:5173"
+
+volumes:
+  mongo-data:
+  deployment-data:
+  contract-artifacts:

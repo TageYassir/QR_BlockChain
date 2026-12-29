@@ -1,15 +1,24 @@
 // hardhat.config.cjs
 
 module.exports = {
-  solidity: "0.8.17",
+  solidity: {
+    version: '0.8.17',
+    settings: {
+      optimizer: {
+        enabled: true,
+        runs: 200,
+      },
+      viaIR: true,
+    },
+  },
   paths: {
-    // point Hardhat to your contracts folder
-    sources: "backend/contracts",
-    artifacts: "backend/artifacts"
+    sources: 'backend/contracts',
+    artifacts: 'backend/artifacts',
+    cache: 'backend/artifacts/cache',
   },
   networks: {
     localhost: {
-      url: "http://127.0.0.1:8545"
-    }
-  }
+      url: 'http://127.0.0.1:8545',
+    },
+  },
 };
