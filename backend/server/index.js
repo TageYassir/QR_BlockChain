@@ -772,43 +772,95 @@ app.post('/api/invitations/:caseId/respond', authenticate, async (req, res) => {
   }
 });
 
+app.post('/api/audit/events', authenticate, async (req, res) => {
+  const { action, claimId, evidenceId, eventKey } = req.body || {};
+
+  const allowedActions = [
+    'claim_viewed',
+    'evidence_viewed',
+    'image_downloaded',
+    'integrity_checked',
+  ];
+
+  if (!allowedActions.includes(action) || !claimId || !eventKey) {
+    return res.status(400).json({
+      ok: false,
+      error: 'action, claimId, and eventKey are required',
+    });
+  }
+
+  try {
+    const claim = await getDb().collection('claims').findOne({ caseId: claimId });
+
+    if (!claim || !canViewClaim(req.auth, claim)) {
+      return res.status(403).json({ ok: false, error: 'Not authorized' });
+    }
+
+    if (evidenceId) {
+      const evidence = await getDb().collection('evidences').findOne({
+        evidenceId,
+        claimId,
+      });
+
+      if (!evidence) {
+        return res.status(404).json({
+          ok: false,
+          error: 'Evidence not found for this claim',
+        });
+      }
+    }
+
+    await getDb().collection('securityEvents').updateOne(
+      { wallet: req.auth.address, eventKey },
+      {
+        $setOnInsert: {
+          wallet: req.auth.address,
+          action,
+          claimId,
+          evidenceId: evidenceId || null,
+          timestamp: new Date(),
+        },
+      },
+      { upsert: true }
+    );
+
+    return res.json({ ok: true });
+  } catch (error) {
+    console.error('Audit event write failed:', error);
+    return res.status(503).json({
+      ok: false,
+      error: 'Could not record audit event',
+    });
+  }
+});
+
 app.get('/api/audit', authenticate, async (req, res) => {
   if (!requireAuditAccess(req, res)) return;
 
   try {
     const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
-    const limit = Math.min(
-      100,
-      Math.max(1, Number.parseInt(req.query.limit, 10) || 25)
-    );
+    const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 25));
 
-    const events = await getDb()
+    const rows = await getDb()
       .collection('securityEvents')
-      .find(
-        {},
-        {
-          projection: {
-            _id: 0,
-            wallet: 1,
-            action: 1,
-            claimId: 1,
-            evidenceId: 1,
-            timestamp: 1,
-          },
-        }
-      )
-      .sort({ timestamp: -1 })
+      .find({})
+      .sort({ timestamp: -1, occurredAt: -1 })
       .skip((page - 1) * limit)
       .limit(limit)
       .toArray();
 
+    const events = rows.map((row) => ({
+      wallet: row.wallet || '',
+      action: row.action || row.event || '',
+      claimId: row.claimId || row.caseId || '',
+      evidenceId: row.evidenceId || '',
+      timestamp: row.timestamp || row.occurredAt || null,
+    }));
+
     return res.json({ ok: true, events, page, limit });
   } catch (error) {
     console.error('Audit list failed:', error);
-    return res.status(503).json({
-      ok: false,
-      error: 'Could not load audit log',
-    });
+    return res.status(503).json({ ok: false, error: 'Could not load audit log' });
   }
 });
 
