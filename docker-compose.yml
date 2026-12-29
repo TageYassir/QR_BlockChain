@@ -80,6 +80,8 @@ services:
       CONTRACT_ADDRESS: ""
       JWT_SECRET: local-only-change-this-before-any-shared-use
       DEPLOYMENTS_PATH: /deployment-state/deployments.json
+      COMPANY_WALLETS: "${COMPANY_WALLETS:-}"
+      AUDIT_WALLETS: "${AUDIT_WALLETS:-}"
     ports:
       - "127.0.0.1:4000:4000"
     volumes:

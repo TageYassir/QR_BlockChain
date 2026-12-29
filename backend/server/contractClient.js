@@ -31,7 +31,7 @@ async function createContract() {
     try {
       const accounts = await provider.send('eth_accounts', []);
       if (accounts && accounts.length) {
-        signer = provider.getSigner(accounts[0]);
+        signer = await provider.getSigner(accounts[0]);
         console.log('contractClient: using provider unlocked account', accounts[0]);
       }
     } catch (e) {

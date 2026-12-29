@@ -67,6 +67,7 @@ function canViewClaim(auth, claim) {
 
   return (
     Boolean(auth.company) ||
+    normalizeAddress(claim.reporter) === normalizeAddress(auth.address) ||
     normalizeAddress(claim.acceptorAddress) === normalizeAddress(auth.address)
   );
 }
