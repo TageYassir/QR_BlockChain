@@ -77,6 +77,15 @@ export default function ClaimPage({ userAddress, onNavigate }) {
       alert('Please enter a valid wallet address for the claim acceptor');
       return;
     }
+    if (
+      String(reporter || '').trim().toLowerCase() ===
+      String(acceptorAddress || '').trim().toLowerCase()
+    ) {
+      setStatus(
+        'You cannot assign a claim to your own wallet. Enter a different acceptor wallet.'
+      );
+      return;
+    }
     if (!window.confirm(`Are you sure? You are submitting exactly ${photos.length} photo(s).`)) return;
 
     setSubmitting(true);

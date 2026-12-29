@@ -50,6 +50,7 @@ export default function HistoryPage({ userAddress, onNavigate }) {
           category: c.category || (c.metadata && c.metadata.category) || 'unknown',
           policyId: c.policyId || (c.metadata && c.metadata.policyId) || 'N/A',
           status: c.status || 'pending',
+          denialMessage: c.denialMessage || '',
           txHash: c.txHash || '',
           chainStatus: c.chainStatus || '',
           acceptorAddress: c.acceptorAddress || (c.metadata && c.metadata.acceptorAddress) || '',
@@ -146,6 +147,11 @@ export default function HistoryPage({ userAddress, onNavigate }) {
                 <p className="text-sm text-gray-600"><strong>Policy:</strong> {claim.policyId}</p>
                 <p className="text-sm text-gray-600"><strong>Category:</strong> <span className="capitalize">{claim.category}</span></p>
                 <p className="text-sm text-gray-600"><strong>Status:</strong> <span className="capitalize">{claim.status}</span></p>
+                {claim.denialMessage && (
+                  <p className="mt-1 text-sm text-red-700">
+                    <strong>Denial message:</strong> {claim.denialMessage}
+                  </p>
+                )}
                 <ChainStatus txHash={claim.txHash} chainStatus={claim.chainStatus} />
                 <p className="text-xs text-gray-500 break-all"><strong>Acceptor:</strong> {claim.acceptorAddress || 'N/A'}</p>
                 <p className="text-xs text-gray-500">Evidence Linked: {claim.evidenceCount}</p>

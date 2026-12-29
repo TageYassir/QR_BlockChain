@@ -471,6 +471,16 @@ export default function EvidenceViewerPage({
               <p className="break-all font-mono">
                 Evidence hash: {claim.evidenceHash || 'Not recorded'}
               </p>
+              {claim.qr && (
+                <div className="rounded border p-3">
+                  <h3 className="mb-2 font-semibold">Claim QR code</h3>
+                  <img
+                    src={claim.qr}
+                    alt={`QR code for claim ${claim.caseId}`}
+                    className="h-40 w-40 rounded border bg-white p-2"
+                  />
+                </div>
+              )}
               <ChainStatus txHash={claim.txHash} chainStatus={claim.chainStatus} />
               {claim.comment && <p className="whitespace-pre-wrap">{claim.comment}</p>}
               {claim.location && (

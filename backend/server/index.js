@@ -10,6 +10,7 @@ const fs = require('fs');
 const { ObjectId } = require('mongodb');
 const { v4: uuidv4 } = require('uuid');
 const QRCode = require('qrcode');
+const { isSelfAssignment } = require('./claimRules');
 
 const { connectMongo, getDb, getBucket } = require('./mongo');
 const {
@@ -261,6 +262,8 @@ async function claimOutput(claim) {
     policyId: claim.policyId || '',
     category: claim.category || 'unknown',
     status: claim.status || 'pending',
+    invitationStatus: claim.invitationStatus || 'pending',
+    denialMessage: claim.denialMessage || '',
     comment: claim.comment || '',
     reporter: claim.reporter || '',
     acceptorAddress: claim.acceptorAddress || '',
@@ -350,6 +353,14 @@ app.post(
       return res
         .status(400)
         .json({ ok: false, error: 'Acceptor wallet address is invalid' });
+    }
+
+    if (isSelfAssignment(reporter, acceptorAddress)) {
+      return res.status(400).json({
+        ok: false,
+        error:
+          'You cannot assign a claim to the reporter wallet. Choose a different acceptor wallet.',
+      });
     }
 
     let metadata;
@@ -509,19 +520,6 @@ app.post(
         claimId,
         evidenceId,
       });
-      await db
-        .collection('claims')
-        .updateOne(
-          { caseId: claimId },
-          {
-            $set: {
-              status: 'accepted',
-              invitationStatus: 'accepted',
-              invitationRespondedAt: new Date(),
-              updatedAt: new Date(),
-            },
-          }
-        );
 
       if (process.env.ENABLE_RELAYER === 'true') {
         try {
@@ -687,28 +685,14 @@ app.get('/api/invitations', authenticate, async (req, res) => {
   try {
     const invitations = await getDb()
       .collection('claims')
-      .find(
-        {
-          acceptorAddress: req.auth.address,
-          status: { $ne: 'accepted' },
-          $or: [
-            { invitationStatus: 'pending' },
-            { invitationStatus: { $exists: false } },
-          ],
-        },
-        {
-          projection: {
-            _id: 0,
-            caseId: 1,
-            policyId: 1,
-            category: 1,
-            createdAt: 1,
-            status: 1,
-            invitationStatus: 1,
-            invitationRespondedAt: 1,
-          },
-        }
-      )
+      .find({
+        acceptorAddress: req.auth.address,
+        status: { $ne: 'accepted' },
+        $or: [
+          { invitationStatus: 'pending' },
+          { invitationStatus: { $exists: false } },
+        ],
+      })
       .sort({ createdAt: -1 })
       .toArray();
 
@@ -750,7 +734,8 @@ app.get('/api/invitations/count', authenticate, async (req, res) => {
 });
 
 app.post('/api/invitations/:caseId/respond', authenticate, async (req, res) => {
-  const response = req.body.response;
+  const response = req.body?.response;
+  const denialMessage = String(req.body?.denialMessage || '').trim();
 
   if (!['accepted', 'declined'].includes(response)) {
     return res.status(400).json({
@@ -759,37 +744,76 @@ app.post('/api/invitations/:caseId/respond', authenticate, async (req, res) => {
     });
   }
 
-  try {
-    const result = await getDb().collection('claims').updateOne(
-      {
-        caseId: req.params.caseId,
-        acceptorAddress: req.auth.address,
-      },
-      {
-        $set: {
-          invitationStatus: response,
-          invitationRespondedAt: new Date(),
-        },
-      }
-    );
+  if (response === 'declined' && !denialMessage) {
+    return res.status(400).json({
+      ok: false,
+      error: 'A denial message is required',
+    });
+  }
 
-    if (!result.matchedCount) {
+  try {
+    const claims = getDb().collection('claims');
+    const invitation = await claims.findOne({
+      caseId: req.params.caseId,
+      acceptorAddress: req.auth.address,
+    });
+
+    if (!invitation) {
       return res.status(404).json({
         ok: false,
         error: 'Invitation not found for this wallet',
       });
     }
 
+    if (
+      normalizeAddress(invitation.reporter) ===
+      normalizeAddress(invitation.acceptorAddress)
+    ) {
+      return res.status(409).json({
+        ok: false,
+        error: 'The reporter cannot accept their own claim.',
+      });
+    }
+
+    if (response === 'accepted') {
+      return res.json({
+        ok: true,
+        invitationStatus: 'pending',
+        status: 'pending',
+        awaitingEvidence: true,
+      });
+    }
+
+    await claims.updateOne(
+      { caseId: req.params.caseId },
+      {
+        $set: {
+          invitationStatus: 'declined',
+          status: 'declined',
+          denialMessage,
+          invitationRespondedAt: new Date(),
+          updatedAt: new Date(),
+        },
+      }
+    );
+
     await recordAuditEvent({
       wallet: req.auth.address,
-      action: `invitation_${response}`,
+      action: 'invitation_declined',
       claimId: req.params.caseId,
     });
 
-    return res.json({ ok: true, invitationStatus: response });
+    return res.json({
+      ok: true,
+      invitationStatus: 'declined',
+      status: 'declined',
+    });
   } catch (error) {
     console.error('Invitation response failed:', error);
-    return res.status(503).json({ ok: false, error: 'Could not save response' });
+    return res.status(503).json({
+      ok: false,
+      error: 'Could not save response',
+    });
   }
 });
 
@@ -1205,41 +1229,97 @@ app.post('/api/claims/:id/tx', authenticate, async (req, res) => {
 
 app.post('/api/evidences/:id/tx', authenticate, async (req, res) => {
   const { txHash } = req.body || {};
-  if (!txHash) return res.status(400).json({ ok: false, error: 'txHash required' });
+
+  if (!txHash) {
+    return res.status(400).json({ ok: false, error: 'txHash required' });
+  }
 
   try {
     const evidence = await getDb().collection('evidences').findOne({
       evidenceId: req.params.id,
       ...(req.auth.company ? {} : { submittedBy: req.auth.address }),
     });
+
     if (!evidence) {
-      return res.status(404).json({ ok: false, error: 'Evidence not found' });
+      return res.status(404).json({
+        ok: false,
+        error: 'Evidence not found',
+      });
     }
 
     const verified = await verifyTransactionReceipt(txHash);
-    const result = await getDb()
-      .collection('evidences')
-      .updateOne(
-        { evidenceId: req.params.id },
-        {
-          $set: {
-            txHash: verified.txHash,
-            chainStatus: 'confirmed',
-            chainId: verified.chainId,
-            chainBlockNumber: verified.blockNumber,
-          },
-        }
-      );
-    if (!result.matchedCount) {
-      return res.status(404).json({ ok: false, error: 'Evidence not found' });
+    const { contract, provider } = await createContract();
+
+    const transaction = await provider.getTransaction(txHash);
+    if (!transaction) {
+      return res.status(409).json({
+        ok: false,
+        error: 'Could not load the confirmed transaction',
+      });
     }
-    return res.json({ ok: true, chainStatus: 'confirmed', chainId: verified.chainId });
+
+    const parsed = contract.interface.parseTransaction({
+      data: transaction.data,
+      value: transaction.value,
+    });
+
+    if (
+      parsed?.name !== 'addEvidence' ||
+      parsed.args[0] !== evidence.claimId ||
+      parsed.args[1] !== evidence.evidenceId
+    ) {
+      return res.status(409).json({
+        ok: false,
+        error: 'Transaction does not publish this evidence for its claim',
+      });
+    }
+
+    const chainClaim = await contract.getClaimByCaseId(evidence.claimId);
+    const published = await contract.evidencePublished(evidence.evidenceId);
+
+    if (!chainClaim.exists || !published) {
+      return res.status(409).json({
+        ok: false,
+        error: 'Claim or evidence is not confirmed on-chain',
+      });
+    }
+
+    await getDb().collection('evidences').updateOne(
+      { evidenceId: evidence.evidenceId },
+      {
+        $set: {
+          txHash: verified.txHash,
+          chainStatus: 'confirmed',
+          chainId: verified.chainId,
+          chainBlockNumber: verified.blockNumber,
+        },
+      }
+    );
+
+    await getDb().collection('claims').updateOne(
+      { caseId: evidence.claimId },
+      {
+        $set: {
+          status: 'accepted',
+          invitationStatus: 'accepted',
+          invitationRespondedAt: new Date(),
+          updatedAt: new Date(),
+        },
+      }
+    );
+
+    return res.json({
+      ok: true,
+      chainStatus: 'confirmed',
+      chainId: verified.chainId,
+    });
   } catch (error) {
-    console.error('Failed to store evidence txHash:', error.message || error);
-    if (/Transaction is not confirmed|Configured RPC chain ID/.test(error.message || '')) {
-      return res.status(409).json({ ok: false, error: error.message });
-    }
-    return res.status(500).json({ ok: false, error: 'Failed to store evidence txHash' });
+    console.error('Failed to confirm evidence transaction:', error);
+
+    return res.status(503).json({
+      ok: false,
+      error: error.message || 'Could not verify evidence transaction',
+    });
   }
 });
 

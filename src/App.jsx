@@ -115,6 +115,11 @@ export default function App() {
       url.searchParams.delete('evidence');
       url.searchParams.delete('claim');
       window.history.pushState({}, '', url);
+    } else if (opts && opts.claimId && page === 'evidence-viewer') {
+      setCurrentClaimId(opts.claimId);
+      const url = new URL(window.location.href);
+      url.searchParams.set('evidence', opts.claimId);
+      window.history.pushState({}, '', url);
     } else if (page !== 'evidence' && page !== 'evidence-viewer') {
       const url = new URL(window.location.href);
       url.searchParams.delete('evidence');
