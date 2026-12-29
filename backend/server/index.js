@@ -15,6 +15,7 @@ const { connectMongo, getDb, getBucket } = require('./mongo');
 const {
   submitClaimOnChain,
   addEvidenceOnChain,
+  createContract,
   policyInfo,
   registerPolicyOnChain,
   verifyTransactionReceipt,
@@ -512,7 +513,14 @@ app.post(
         .collection('claims')
         .updateOne(
           { caseId: claimId },
-          { $set: { status: 'accepted', updatedAt: new Date() } }
+          {
+            $set: {
+              status: 'accepted',
+              invitationStatus: 'accepted',
+              invitationRespondedAt: new Date(),
+              updatedAt: new Date(),
+            },
+          }
         );
 
       if (process.env.ENABLE_RELAYER === 'true') {
@@ -600,64 +608,69 @@ app.get('/api/claims/:id/integrity', authenticate, async (req, res) => {
       return res.status(403).json({ ok: false, error: 'Not authorized' });
     }
 
-    const evidences = await getDb()
-      .collection('evidences')
-      .find({ claimId: claim.caseId })
-      .toArray();
+    const evidenceId = String(req.query.evidenceId || '').trim();
+    let record = claim;
 
-    const records = [
-      { photos: claim.photos || [], evidenceId: null },
-      ...evidences.map((item) => ({
-        photos: item.photos || [],
-        evidenceId: item.evidenceId,
-      })),
-    ];
-    const results = [];
+    if (evidenceId) {
+      record = await getDb().collection('evidences').findOne({
+        claimId: claim.caseId,
+        evidenceId,
+      });
 
-    for (const record of records) {
-      for (const photo of record.photos) {
-        await recordAuditEvent({
-          wallet: req.auth.address,
-          action: 'integrity_checked',
-          claimId: claim.caseId,
-          evidenceId: record.evidenceId,
-        });
-
-        if (!ObjectId.isValid(photo.id)) {
-          results.push({
-            imageId: photo.id || 'unknown',
-            status: 'invalid-image-reference',
-          });
-          continue;
-        }
-
-        const fileId = new ObjectId(photo.id);
-        const file = await getBucket().find({ _id: fileId }).next();
-
-        if (!file) {
-          results.push({
-            imageId: photo.id,
-            status: 'file-not-found',
-          });
-          continue;
-        }
-
-        const expectedHash = photo.sha256 || file.metadata?.sha256;
-        if (!expectedHash) {
-          results.push({
-            imageId: photo.id,
-            status: 'no-server-hash-recorded',
-          });
-          continue;
-        }
-
-        const actual = await hashGridFsFile(fileId);
-        results.push({
-          imageId: photo.id,
-          sha256: actual,
-          status: actual === expectedHash ? 'match' : 'mismatch',
+      if (!record) {
+        return res.status(404).json({
+          ok: false,
+          error: 'Evidence not found for this claim',
         });
       }
+    }
+
+    await recordAuditEvent({
+      wallet: req.auth.address,
+      action: 'integrity_checked',
+      claimId: claim.caseId,
+      evidenceId: evidenceId || null,
+    });
+
+    const results = [];
+
+    for (const photo of record.photos || []) {
+      if (!ObjectId.isValid(photo.id)) {
+        results.push({
+          imageId: photo.id || 'unknown',
+          status: 'invalid-image-reference',
+        });
+        continue;
+      }
+
+      const fileId = new ObjectId(photo.id);
+      const file = await getBucket().find({ _id: fileId }).next();
+
+      if (!file) {
+        results.push({
+          imageId: photo.id,
+          status: 'file-not-found',
+        });
+        continue;
+      }
+
+      const expectedHash = photo.sha256 || file.metadata?.sha256;
+
+      if (!expectedHash) {
+        results.push({
+          imageId: photo.id,
+          status: 'no-server-hash-recorded',
+        });
+        continue;
+      }
+
+      const actual = await hashGridFsFile(fileId);
+
+      results.push({
+        imageId: photo.id,
+        sha256: actual,
+        status: actual === expectedHash ? 'match' : 'mismatch',
+      });
     }
 
     return res.json({ ok: true, results });
@@ -675,7 +688,14 @@ app.get('/api/invitations', authenticate, async (req, res) => {
     const invitations = await getDb()
       .collection('claims')
       .find(
-        { acceptorAddress: req.auth.address },
+        {
+          acceptorAddress: req.auth.address,
+          status: { $ne: 'accepted' },
+          $or: [
+            { invitationStatus: 'pending' },
+            { invitationStatus: { $exists: false } },
+          ],
+        },
         {
           projection: {
             _id: 0,
@@ -712,6 +732,7 @@ app.get('/api/invitations/count', authenticate, async (req, res) => {
   try {
     const count = await getDb().collection('claims').countDocuments({
       acceptorAddress: req.auth.address,
+      status: { $ne: 'accepted' },
       $or: [
         { invitationStatus: 'pending' },
         { invitationStatus: { $exists: false } },
@@ -777,7 +798,9 @@ app.post('/api/audit/events', authenticate, async (req, res) => {
 
   const allowedActions = [
     'claim_viewed',
+    'claim_downloaded',
     'evidence_viewed',
+    'evidence_downloaded',
     'image_downloaded',
     'integrity_checked',
   ];
@@ -975,12 +998,14 @@ app.get('/api/evidences/:id', authenticate, async (req, res) => {
       return res.status(403).json({ ok: false, error: 'Not authorized' });
     }
 
-    await recordAuditEvent({
-      wallet: req.auth.address,
-      action: 'evidence_viewed',
-      claimId: claim.caseId,
-      evidenceId: evidence.evidenceId,
-    });
+    if (req.query.view === '1') {
+      await recordAuditEvent({
+        wallet: req.auth.address,
+        action: 'evidence_viewed',
+        claimId: claim.caseId,
+        evidenceId: evidence.evidenceId,
+      });
+    }
 
     return res.json({ ok: true, evidence: evidenceOutput(evidence) });
   } catch (error) {
@@ -1278,4 +1303,71 @@ async function start() {
 start().catch((error) => {
   console.error('Could not start backend:', error.message || error);
   process.exitCode = 1;
+});
+
+app.post('/api/claims/:id/publish', authenticate, async (req, res) => {
+  try {
+    const claim = await getDb().collection('claims').findOne({
+      caseId: req.params.id,
+    });
+
+    if (!claim) {
+      return res.status(404).json({ ok: false, error: 'Claim not found' });
+    }
+
+    const wallet = normalizeAddress(req.auth.address);
+
+    if (
+      !req.auth.company &&
+      wallet !== normalizeAddress(claim.reporter) &&
+      wallet !== normalizeAddress(claim.acceptorAddress)
+    ) {
+      return res.status(403).json({ ok: false, error: 'Not authorized' });
+    }
+
+    const { contract } = await createContract();
+    const existing = await contract.getClaimByCaseId(claim.caseId);
+
+    if (existing.exists) {
+      return res.status(409).json({
+        ok: false,
+        alreadyOnChain: true,
+        error:
+          'Claim already exists on-chain; its transaction hash is not recorded here.',
+      });
+    }
+
+    const published = await submitClaimOnChain({
+      caseId: claim.caseId,
+      policyId: claim.policyId,
+      evidenceHash: claim.evidenceHash,
+      acceptor: claim.acceptorAddress,
+    });
+
+    await getDb().collection('claims').updateOne(
+      { caseId: claim.caseId },
+      {
+        $set: {
+          txHash: published.txHash,
+          chainStatus: 'confirmed',
+          chainId: published.chainId,
+          updatedAt: new Date(),
+        },
+      }
+    );
+
+    return res.json({
+      ok: true,
+      txHash: published.txHash,
+      chainStatus: 'confirmed',
+      chainId: published.chainId,
+    });
+  } catch (error) {
+    console.error('Manual claim publishing failed:', error.message || error);
+
+    return res.status(503).json({
+      ok: false,
+      error: error.message || 'Could not publish claim on-chain',
+    });
+  }
 });

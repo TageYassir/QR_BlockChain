@@ -122,7 +122,38 @@ export default function EvidenceUploadPage({
           ).toLowerCase();
 
           if (acceptor && acceptor === String(userAddress).toLowerCase()) {
-            const contract = await getContract({ wantWrite: true });
+            let contract = await getContract({ wantWrite: true });
+            let onChainClaim = await contract.getClaimByCaseId(body.claimId);
+
+            if (!onChainClaim.exists) {
+              setStatus('Publishing the saved claim before its evidence...');
+
+              const publishResponse = await privateFetch(
+                `/api/claims/${encodeURIComponent(body.claimId)}/publish`,
+                { method: 'POST' }
+              );
+
+              const publishBody = await publishResponse.json();
+
+              if (!publishResponse.ok || !publishBody.ok) {
+                if (!publishBody.alreadyOnChain) {
+                  throw new Error(
+                    publishBody.error ||
+                      'Could not publish the parent claim on-chain.'
+                  );
+                }
+              }
+
+              contract = await getContract({ wantWrite: true });
+              onChainClaim = await contract.getClaimByCaseId(body.claimId);
+
+              if (!onChainClaim.exists) {
+                throw new Error(
+                  'The parent claim is not on-chain yet. Evidence was saved in the database.'
+                );
+              }
+            }
+
             const evidenceHash = ethers.id(body.evidenceId);
             const tx = await contract.addEvidence(
               body.claimId,

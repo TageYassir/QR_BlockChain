@@ -32,11 +32,12 @@ export default function EvidenceViewerPage({
   claimId: initialClaimId = '',
   evidenceId: initialEvidenceId = '',
 }) {
-  const [claimId, setClaimId] = useState(initialClaimId);
+  const [claimId, setClaimId] = useState(String(initialClaimId || ''));
   const [claim, setClaim] = useState(null);
   const [selectedEvidence, setSelectedEvidence] = useState(null);
   const [openingEvidence, setOpeningEvidence] = useState(false);
-  const [integrity, setIntegrity] = useState(null);
+  const [claimIntegrity, setClaimIntegrity] = useState(null);
+  const [evidenceIntegrity, setEvidenceIntegrity] = useState(null);
   const [loading, setLoading] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState('');
@@ -54,7 +55,8 @@ export default function EvidenceViewerPage({
     setNotice('');
     setClaim(null);
     setSelectedEvidence(null);
-    setIntegrity(null);
+    setClaimIntegrity(null);
+    setEvidenceIntegrity(null);
 
     try {
       let loadedClaim;
@@ -128,11 +130,11 @@ export default function EvidenceViewerPage({
     if (initialClaimId) loadRecord(initialClaimId, initialEvidenceId);
   }, [initialClaimId, initialEvidenceId]);
 
-  async function checkIntegrity() {
+  async function checkClaimIntegrity() {
     if (!claim?.caseId) return;
 
     setError('');
-    setNotice('');
+    setClaimIntegrity(null);
 
     try {
       const response = await privateFetch(
@@ -141,23 +143,46 @@ export default function EvidenceViewerPage({
       const body = await response.json();
 
       if (!response.ok || !body.ok) {
-        throw new Error(body.error || 'Integrity check failed.');
+        throw new Error(body.error || 'Claim integrity check failed.');
       }
 
-      setIntegrity(body.results || []);
+      setClaimIntegrity(body.results || []);
     } catch (checkError) {
-      setError(checkError.message || 'Could not check image integrity.');
+      setError(checkError.message || 'Could not check claim integrity.');
+    }
+  }
+
+  async function checkEvidenceIntegrity(evidenceId) {
+    if (!claim?.caseId || !evidenceId) return;
+
+    setError('');
+    setEvidenceIntegrity(null);
+
+    try {
+      const response = await privateFetch(
+        `/api/claims/${encodeURIComponent(claim.caseId)}/integrity?evidenceId=${encodeURIComponent(evidenceId)}`
+      );
+      const body = await response.json();
+
+      if (!response.ok || !body.ok) {
+        throw new Error(body.error || 'Evidence integrity check failed.');
+      }
+
+      setEvidenceIntegrity({ evidenceId, results: body.results || [] });
+    } catch (checkError) {
+      setError(checkError.message || 'Could not check evidence integrity.');
     }
   }
 
   async function openEvidence(evidenceId) {
     setError('');
     setSelectedEvidence(null);
+    setEvidenceIntegrity(null);
     setOpeningEvidence(true);
 
     try {
       const response = await privateFetch(
-        `/api/evidences/${encodeURIComponent(evidenceId)}`
+        `/api/evidences/${encodeURIComponent(evidenceId)}?view=1`
       );
       const body = await response.json();
 
@@ -269,6 +294,104 @@ export default function EvidenceViewerPage({
     }
   }
 
+  async function downloadRecordZip(recordId, evidenceRecord = null) {
+    if (!claim) return;
+
+    setDownloading(true);
+    setError('');
+
+    try {
+      let record;
+
+      if (recordId === claim.caseId) {
+        record = {
+          recordId: claim.caseId,
+          recordType: 'claim',
+          photos: claim.photos || [],
+          comment: claim.comment || '',
+          txHash: claim.txHash || '',
+          createdAt: claim.createdAt || null,
+        };
+      } else {
+        let item = evidenceRecord;
+
+        if (!item || item.evidenceId !== recordId) {
+          const response = await privateFetch(
+            `/api/evidences/${encodeURIComponent(recordId)}`
+          );
+          const body = await response.json();
+
+          if (!response.ok || !body.ok) {
+            throw new Error(body.error || 'Could not load evidence.');
+          }
+
+          item = body.evidence;
+        }
+
+        record = {
+          recordId: item.evidenceId,
+          recordType: 'evidence',
+          photos: item.photos || [],
+          comment: item.comment || '',
+          txHash: item.txHash || '',
+          createdAt: item.createdAt || null,
+        };
+      }
+
+      await auditOnce(
+        record.recordType === 'evidence'
+          ? 'evidence_downloaded'
+          : 'claim_downloaded',
+        claim.caseId,
+        record.recordType === 'evidence' ? record.recordId : ''
+      );
+
+      const zip = new JSZip();
+      const manifest = {
+        caseId: claim.caseId,
+        recordId: record.recordId,
+        recordType: record.recordType,
+        comment: record.comment,
+        txHash: record.txHash,
+        createdAt: record.createdAt,
+        images: [],
+      };
+
+      for (let index = 0; index < record.photos.length; index += 1) {
+        const photo = record.photos[index];
+        const response = await privateFetch(photo.url);
+
+        if (!response.ok) {
+          throw new Error(`Image download failed for ${record.recordId}.`);
+        }
+
+        const name = `${index + 1}-${fileName(photo, index)}`;
+        zip.file(name, await response.blob());
+
+        manifest.images.push({
+          file: name,
+          sha256: photo.sha256 || null,
+        });
+      }
+
+      zip.file('manifest.json', JSON.stringify(manifest, null, 2));
+
+      const archive = await zip.generateAsync({ type: 'blob' });
+      const url = URL.createObjectURL(archive);
+      const link = document.createElement('a');
+
+      link.href = url;
+      link.download = `evidence-${record.recordId}.zip`;
+      link.click();
+
+      URL.revokeObjectURL(url);
+    } catch (downloadError) {
+      setError(downloadError.message || 'Could not download evidence.');
+    } finally {
+      setDownloading(false);
+    }
+  }
+
   function renderImages(photos) {
     if (!Array.isArray(photos) || !photos.length) {
       return <p className="text-sm text-gray-500">No images attached.</p>;
@@ -360,7 +483,7 @@ export default function EvidenceViewerPage({
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={checkIntegrity}
+                onClick={checkClaimIntegrity}
                 className="rounded border px-3 py-2"
               >
                 Check image integrity
@@ -376,10 +499,15 @@ export default function EvidenceViewerPage({
             </div>
           </div>
 
-          {integrity && (
+          <section>
+            <h3 className="font-semibold">Claim photos</h3>
+            {renderImages(claim.photos)}
+          </section>
+
+          {claimIntegrity && (
             <section className="rounded border p-3">
-              <h3 className="font-semibold">Integrity results</h3>
-              {integrity.map((result) => (
+              <h3 className="font-semibold">Claim photo integrity results</h3>
+              {claimIntegrity.map((result) => (
                 <p key={result.imageId} className="break-all text-sm">
                   {result.imageId}: <strong>{result.status}</strong>
                   {result.sha256 ? ` — SHA-256 ${result.sha256}` : ''}
@@ -387,11 +515,6 @@ export default function EvidenceViewerPage({
               ))}
             </section>
           )}
-
-          <section>
-            <h3 className="font-semibold">Claim photos</h3>
-            {renderImages(claim.photos)}
-          </section>
 
           <section className="border-t pt-4">
             <h3 className="mb-2 font-semibold">Related evidence</h3>
@@ -429,7 +552,45 @@ export default function EvidenceViewerPage({
                 txHash={selectedEvidence.txHash}
                 chainStatus={selectedEvidence.chainStatus}
               />
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    checkEvidenceIntegrity(selectedEvidence.evidenceId)
+                  }
+                  className="rounded border px-3 py-2"
+                >
+                  Check this evidence&apos;s integrity
+                </button>
+
+                <button
+                  type="button"
+                  disabled={downloading}
+                  onClick={() =>
+                    downloadRecordZip(
+                      selectedEvidence.evidenceId,
+                      selectedEvidence
+                    )
+                  }
+                  className="rounded bg-indigo-600 px-3 py-2 text-white disabled:opacity-50"
+                >
+                  {downloading ? 'Preparing ZIP...' : 'Download this evidence'}
+                </button>
+              </div>
               {renderImages(selectedEvidence.photos)}
+              {evidenceIntegrity?.evidenceId === selectedEvidence.evidenceId && (
+                <section className="rounded border p-3">
+                  <h4 className="font-semibold">
+                    This evidence’s integrity results
+                  </h4>
+                  {evidenceIntegrity.results.map((result) => (
+                    <p key={result.imageId} className="break-all text-sm">
+                      {result.imageId}: <strong>{result.status}</strong>
+                      {result.sha256 ? ` — SHA-256 ${result.sha256}` : ''}
+                    </p>
+                  ))}
+                </section>
+              )}
             </section>
           )}
         </article>
