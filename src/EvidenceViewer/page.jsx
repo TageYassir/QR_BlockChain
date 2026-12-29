@@ -9,10 +9,15 @@ function idsFromQr(raw) {
 
   try {
     const url = new URL(value, window.location.origin);
-    return {
-      claimId: url.searchParams.get('claim') || url.searchParams.get('evidence') || '',
-      evidenceId: url.searchParams.get('claim') ? url.searchParams.get('evidence') || '' : '',
-    };
+    const claimParam = url.searchParams.get('claim');
+    const evidenceParam = url.searchParams.get('evidence');
+
+    if (claimParam) {
+      return { claimId: claimParam, evidenceId: evidenceParam || '' };
+    }
+
+    // Older claim QR codes use the "evidence" query key for the claim ID.
+    return { claimId: evidenceParam || value, evidenceId: '' };
   } catch {
     return { claimId: value, evidenceId: '' };
   }
@@ -23,7 +28,10 @@ function fileName(photo, index) {
   return name.replace(/[^\w.-]/g, '_');
 }
 
-export default function EvidenceViewerPage({ claimId: initialClaimId = '' }) {
+export default function EvidenceViewerPage({
+  claimId: initialClaimId = '',
+  evidenceId: initialEvidenceId = '',
+}) {
   const [claimId, setClaimId] = useState(initialClaimId);
   const [claim, setClaim] = useState(null);
   const [selectedEvidence, setSelectedEvidence] = useState(null);
@@ -34,10 +42,10 @@ export default function EvidenceViewerPage({ claimId: initialClaimId = '' }) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
-  async function loadClaim(id = claimId) {
+  async function loadRecord(id = claimId, targetEvidenceId = '') {
     const value = String(id || '').trim();
     if (!value) {
-      setError('Enter a claim ID or scan a QR image.');
+      setError('Enter a claim ID or evidence ID, or scan a QR image.');
       return;
     }
 
@@ -49,31 +57,76 @@ export default function EvidenceViewerPage({ claimId: initialClaimId = '' }) {
     setIntegrity(null);
 
     try {
-      const response = await privateFetch(
-        `/api/claims/${encodeURIComponent(value)}`
-      );
-      const body = await response.json();
+      let loadedClaim;
+      let loadedEvidence = null;
 
-      if (!response.ok || !body.ok) {
-        throw new Error(
-          response.status === 403
-            ? 'This wallet is not authorized to view this claim.'
-            : body.error || 'Could not load claim.'
+      if (targetEvidenceId) {
+        const [claimResponse, evidenceResponse] = await Promise.all([
+          privateFetch(`/api/claims/${encodeURIComponent(value)}`),
+          privateFetch(`/api/evidences/${encodeURIComponent(targetEvidenceId)}`),
+        ]);
+        const [claimBody, evidenceBody] = await Promise.all([
+          claimResponse.json(),
+          evidenceResponse.json(),
+        ]);
+
+        if (!claimResponse.ok || !claimBody.ok) {
+          throw new Error(claimBody.error || 'Could not load claim.');
+        }
+        if (!evidenceResponse.ok || !evidenceBody.ok) {
+          throw new Error(evidenceBody.error || 'Could not load evidence.');
+        }
+
+        loadedClaim = claimBody.claim || claimBody;
+        loadedEvidence = evidenceBody.evidence;
+        if (loadedEvidence.claimId !== loadedClaim.caseId) {
+          throw new Error('The evidence QR does not match the claim.');
+        }
+      } else {
+        const claimResponse = await privateFetch(
+          `/api/claims/${encodeURIComponent(value)}`
         );
+        const claimBody = await claimResponse.json();
+
+        if (claimResponse.ok && claimBody.ok) {
+          loadedClaim = claimBody.claim || claimBody;
+        } else {
+          const evidenceResponse = await privateFetch(
+            `/api/evidences/${encodeURIComponent(value)}`
+          );
+          const evidenceBody = await evidenceResponse.json();
+
+          if (!evidenceResponse.ok || !evidenceBody.ok) {
+            throw new Error(
+              evidenceBody.error || claimBody.error || 'Could not load record.'
+            );
+          }
+
+          loadedEvidence = evidenceBody.evidence;
+          const parentResponse = await privateFetch(
+            `/api/claims/${encodeURIComponent(loadedEvidence.claimId)}`
+          );
+          const parentBody = await parentResponse.json();
+          if (!parentResponse.ok || !parentBody.ok) {
+            throw new Error(parentBody.error || 'Could not load parent claim.');
+          }
+          loadedClaim = parentBody.claim || parentBody;
+        }
       }
 
-      setClaim(body.claim || body);
+      setClaim(loadedClaim);
+      setSelectedEvidence(loadedEvidence);
       setClaimId(value);
     } catch (loadError) {
-      setError(loadError.message || 'Could not load claim.');
+      setError(loadError.message || 'Could not load record.');
     } finally {
       setLoading(false);
     }
   }
 
   useEffect(() => {
-    if (initialClaimId) loadClaim(initialClaimId);
-  }, [initialClaimId]);
+    if (initialClaimId) loadRecord(initialClaimId, initialEvidenceId);
+  }, [initialClaimId, initialEvidenceId]);
 
   async function checkIntegrity() {
     if (!claim?.caseId) return;
@@ -109,12 +162,12 @@ export default function EvidenceViewerPage({ claimId: initialClaimId = '' }) {
       const body = await response.json();
 
       if (!response.ok || !body.ok) {
-        throw new Error(body.error || 'Could not open evidence');
+        throw new Error(body.error || 'Could not open evidence.');
       }
 
       setSelectedEvidence(body.evidence);
     } catch (openError) {
-      setError(openError.message || 'Could not open evidence');
+      setError(openError.message || 'Could not open evidence.');
     } finally {
       setOpeningEvidence(false);
     }
@@ -142,12 +195,7 @@ export default function EvidenceViewerPage({ claimId: initialClaimId = '' }) {
         evidences: [],
       };
 
-      const records = [
-        {
-          recordId: claim.caseId,
-          photos: claim.photos || [],
-        },
-      ];
+      const records = [{ recordId: claim.caseId, photos: claim.photos || [] }];
 
       for (const reference of claim.evidences || []) {
         const evidenceResponse = await privateFetch(
@@ -155,7 +203,7 @@ export default function EvidenceViewerPage({ claimId: initialClaimId = '' }) {
         );
         const evidenceBody = await evidenceResponse.json();
         if (!evidenceResponse.ok || !evidenceBody.ok) {
-          throw new Error(evidenceBody.error || 'Could not load evidence for ZIP');
+          throw new Error(evidenceBody.error || 'Could not load evidence for ZIP.');
         }
         const item = evidenceBody.evidence;
         records.push({
@@ -183,15 +231,12 @@ export default function EvidenceViewerPage({ claimId: initialClaimId = '' }) {
           const response = await privateFetch(photo.url);
 
           if (!response.ok) {
-            throw new Error(
-              `Image download denied or failed for ${record.recordId}.`
-            );
+            throw new Error(`Image download denied or failed for ${record.recordId}.`);
           }
 
           const blob = await response.blob();
           const name = `${record.recordId}/${fileName(photo, index)}`;
           zip.file(name, blob);
-
           manifest.images.push({
             recordId: record.recordId,
             file: name,
@@ -244,10 +289,10 @@ export default function EvidenceViewerPage({ claimId: initialClaimId = '' }) {
 
   return (
     <main className="mx-auto w-full max-w-4xl rounded-2xl bg-white p-6 shadow-lg">
-      <h2 className="mb-2 text-2xl font-bold">Evidence Viewer</h2>
+      <h2 className="mb-2 text-2xl font-bold">Viewer</h2>
       <p className="mb-5 text-sm text-gray-600">
-        Scan the QR or enter a claim ID. Private information and images are
-        returned only after the backend authorizes your wallet.
+        Scan a claim or evidence QR code, or enter either record ID. Private
+        information and images are returned only after the backend authorizes your wallet.
       </p>
       <div className="mb-5 rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
         Claim details, comments, locations, and photos are private. Access is
@@ -259,14 +304,14 @@ export default function EvidenceViewerPage({ claimId: initialClaimId = '' }) {
         className="mb-5 flex flex-wrap gap-2"
         onSubmit={(event) => {
           event.preventDefault();
-          loadClaim();
+          loadRecord();
         }}
       >
         <input
           value={claimId}
           onChange={(event) => setClaimId(event.target.value)}
           className="min-w-0 flex-1 rounded border px-3 py-2"
-          placeholder="Claim ID"
+          placeholder="Claim ID or evidence ID"
         />
         <button className="rounded bg-indigo-600 px-4 py-2 text-white">
           Open
@@ -274,19 +319,19 @@ export default function EvidenceViewerPage({ claimId: initialClaimId = '' }) {
       </form>
 
       <QrImagePicker
-        label="Select a QR image, then press Scan QR"
+        label="Select a claim or evidence QR image, then press Scan QR"
         onDecoded={(raw) => {
           const ids = idsFromQr(raw);
           if (!ids.claimId) {
-            setError('That QR did not contain a claim ID.');
+            setError('That QR did not contain a claim or evidence ID.');
             return;
           }
           setClaimId(ids.claimId);
-          loadClaim(ids.claimId);
+          loadRecord(ids.claimId, ids.evidenceId);
         }}
       />
 
-      {loading && <p className="mt-4">Loading claim...</p>}
+      {loading && <p className="mt-4">Loading record...</p>}
       {error && <p className="mt-4 text-red-700">{error}</p>}
       {notice && <p className="mt-4 text-sm text-blue-700">{notice}</p>}
 

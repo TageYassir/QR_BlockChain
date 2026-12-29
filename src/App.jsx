@@ -20,14 +20,39 @@ const PAGE_TITLES = {
   history: 'My history',
   invitations: 'Invitations',
   'evidence-upload': 'Add evidence',
-  'evidence-viewer': 'Evidence viewer',
+  'evidence-viewer': 'Viewer',
   evidence: 'Evidence',
   audit: 'Access audit',
   global: 'Public ledger',
 };
 
+const ICONS = {
+  claim: 'M12 5v14M5 12h14',
+  history: 'M12 8v5l3 2M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5',
+  invitations: 'M3 6h18v12H3zM3 7l9 7 9-7',
+  'evidence-upload': 'M12 16V4M7 9l5-5 5 5M4 20h16',
+  'evidence-viewer': 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0',
+  audit: 'M12 3l8 3v6c0 5-8 9-8 9s-8-4-8-9V6zM9 12l2 2 4-4',
+  global: 'M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M3 12h18M12 3c3 3 3 15 0 18-3-3-3-15 0-18',
+  login: 'M4 6h16v13H4zM16 12.5h4',
+  logout: 'M10 4H4v16h6M16 8l4 4-4 4M9 12h11',
+};
+
+function Icon({ name }) {
+  return (
+    <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={ICONS[name]} />
+    </svg>
+  );
+}
+
 export default function App() {
-  const qrClaimId = new URLSearchParams(window.location.search).get('evidence');
+  const queryParams = new URLSearchParams(window.location.search);
+  const qrClaimId = queryParams.get('claim') || queryParams.get('evidence');
+  const qrEvidenceId = queryParams.get('claim')
+    ? queryParams.get('evidence')
+    : null;
   const [userAddress, setUserAddress] = useState(
     () => localStorage.getItem('chainclaim_address') || null
   );
@@ -40,6 +65,7 @@ export default function App() {
     return 'welcome';
   });
   const [currentClaimId, setCurrentClaimId] = useState(qrClaimId || null);
+  const [currentEvidenceId, setCurrentEvidenceId] = useState(qrEvidenceId || null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   useEffect(() => {
@@ -54,22 +80,45 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!mobileMenuOpen) return undefined;
+    const closeOnEscape = (event) => {
+      if (event.key === 'Escape') setMobileMenuOpen(false);
+    };
+    window.addEventListener('keydown', closeOnEscape);
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [mobileMenuOpen]);
+
   const navigate = (page, opts) => {
     setMobileMenuOpen(false);
     setCurrentPage(page);
+    if (page === 'evidence-viewer') {
+      if (opts?.claimId) {
+        setCurrentClaimId(opts.claimId);
+        setCurrentEvidenceId(opts.evidenceId || null);
+      } else if (!qrClaimId) {
+        setCurrentClaimId(null);
+        setCurrentEvidenceId(null);
+      }
+    } else if (page !== 'evidence-viewer' && page !== 'login') {
+      setCurrentEvidenceId(null);
+    }
     if (opts && opts.claimId && page === 'evidence') {
       setCurrentClaimId(opts.claimId);
       const url = new URL(window.location.href);
+      url.searchParams.delete('claim');
       url.searchParams.set('evidence', opts.claimId);
       window.history.pushState({}, '', url);
     } else if (opts && opts.claimId && page === 'evidence-upload') {
       setCurrentClaimId(opts.claimId);
       const url = new URL(window.location.href);
       url.searchParams.delete('evidence');
+      url.searchParams.delete('claim');
       window.history.pushState({}, '', url);
     } else if (page !== 'evidence' && page !== 'evidence-viewer') {
       const url = new URL(window.location.href);
       url.searchParams.delete('evidence');
+      url.searchParams.delete('claim');
       window.history.pushState({}, '', url);
     }
   };
@@ -83,53 +132,55 @@ export default function App() {
   const navItems = [
     ...(userAddress
       ? [
-          { page: 'claim', label: 'New claim', icon: '+' },
-          { page: 'history', label: 'My history', icon: 'H' },
-          { page: 'invitations', label: 'Invitations', icon: 'I' },
-          { page: 'evidence-upload', label: 'Add evidence', icon: 'E' },
-          { page: 'evidence-viewer', label: 'Evidence viewer', icon: 'V' },
-          { page: 'audit', label: 'Audit log', icon: 'A' },
+          { page: 'claim', group: 'Claims', label: 'New claim' },
+          { page: 'history', label: 'My history' },
+          { page: 'invitations', label: 'Invitations' },
+          { page: 'evidence-upload', group: 'Evidence', label: 'Add evidence' },
+          { page: 'evidence-viewer', label: 'Viewer' },
+          { page: 'audit', group: 'Records', label: 'Audit log' },
         ]
       : []),
-    { page: 'global', label: 'Public ledger', icon: 'L' },
+    { page: 'global', group: userAddress ? null : 'Records', label: 'Public ledger' },
   ];
 
   const renderNavigation = () => (
     <nav className="app-nav" aria-label="Main navigation">
-      <p className="nav-section-label">Workspace</p>
-
       {navItems.map((item) => {
         const active = currentPage === item.page;
         const className = `nav-link${active ? ' nav-link-active' : ''}`;
 
+        const heading = item.group && (
+          <p className="nav-section-label">{item.group}</p>
+        );
+
         if (item.page === 'invitations') {
           return (
+            <React.Fragment key={item.page}>
+            {heading}
             <div
-              key={item.page}
               className="nav-link-holder"
               data-active={active}
             >
-              <span className="nav-icon" aria-hidden="true">
-                {item.icon}
-              </span>
+              <Icon name={item.page} />
               <InvitationCount onNavigate={navigate} className={className} />
             </div>
+            </React.Fragment>
           );
         }
 
         return (
+          <React.Fragment key={item.page}>
+          {heading}
           <button
-            key={item.page}
             type="button"
             className={className}
             aria-current={active ? 'page' : undefined}
             onClick={() => navigate(item.page)}
           >
-            <span className="nav-icon" aria-hidden="true">
-              {item.icon}
-            </span>
+            <Icon name={item.page} />
             <span>{item.label}</span>
           </button>
+          </React.Fragment>
         );
       })}
 
@@ -140,7 +191,7 @@ export default function App() {
           aria-current={currentPage === 'login' ? 'page' : undefined}
           onClick={() => navigate('login')}
         >
-          <span className="nav-icon" aria-hidden="true">→</span>
+          <Icon name="login" />
           <span>Connect wallet</span>
         </button>
       )}
@@ -154,6 +205,7 @@ export default function App() {
 
   return (
     <div className="app-shell">
+      <a className="skip-link" href="#main-content">Skip to content</a>
       <aside className="app-sidebar">
         <button
           type="button"
@@ -177,11 +229,7 @@ export default function App() {
           </div>
 
           {userAddress ? (
-            <button
-              type="button"
-              className="sidebar-account"
-              onClick={handleLogout}
-            >
+            <div className="sidebar-account">
               <span className="account-avatar" aria-hidden="true">
                 {userAddress.slice(2, 4).toUpperCase()}
               </span>
@@ -189,8 +237,10 @@ export default function App() {
                 <strong>Connected wallet</strong>
                 <small>{shortAddress}</small>
               </span>
-              <span className="account-logout">Log out</span>
-            </button>
+              <button type="button" className="account-logout" onClick={handleLogout}>
+                Log out
+              </button>
+            </div>
           ) : (
             <div className="sidebar-account account-disconnected">
               <span className="account-avatar" aria-hidden="true">?</span>
@@ -216,7 +266,6 @@ export default function App() {
               <span aria-hidden="true">{mobileMenuOpen ? '×' : '☰'}</span>
             </button>
             <div>
-              <p className="topbar-eyebrow">ChainClaim workspace</p>
               <h1>{pageTitle}</h1>
             </div>
           </div>
@@ -241,14 +290,14 @@ export default function App() {
                 className="nav-link mobile-logout"
                 onClick={handleLogout}
               >
-                <span className="nav-icon" aria-hidden="true">↗</span>
+                <Icon name="logout" />
                 <span>Log out</span>
               </button>
             )}
           </div>
         )}
 
-        <main className="app-content">
+        <main className="app-content" id="main-content">
         {currentPage === 'welcome' && <WelcomePage onNavigate={navigate} user={userAddress} />}
         {currentPage === 'login' && (
           <LoginPage
@@ -261,7 +310,19 @@ export default function App() {
         {currentPage === 'history' && <HistoryPage userAddress={userAddress} onNavigate={navigate} />}
         {currentPage === 'invitations' && <InvitationsPage onNavigate={navigate} />}
         {currentPage === 'evidence-viewer' && userAddress && (
-          <EvidenceViewerPage claimId={currentClaimId} />
+          <EvidenceViewerPage
+            claimId={currentClaimId}
+            evidenceId={currentEvidenceId}
+          />
+        )}
+        {currentPage === 'evidence-viewer' && !userAddress && (
+          <div className="empty-state">
+            <h2>Connect your wallet to view this record</h2>
+            <p>Private claims and evidence are only shown to authorized wallets.</p>
+            <button type="button" className="primary-button" onClick={() => navigate('login')}>
+              Connect wallet
+            </button>
+          </div>
         )}
         {currentPage === 'audit' && <AuditPage />}
         {currentPage === 'global' && <GlobalClaimsPage onNavigate={navigate} userAddress={userAddress} />}
@@ -277,3 +338,4 @@ export default function App() {
     </div>
   );
 }
+
