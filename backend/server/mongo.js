@@ -37,6 +37,7 @@ async function connectMongo() {
       { expireAfterSeconds: 0 }
     ),
     db.collection('securityEvents').createIndex({ occurredAt: -1 }),
+    db.collection('securityEvents').createIndex({ timestamp: -1 }),
     db.collection('authChallenges').createIndex(
       { expiresAt: 1 },
       { expireAfterSeconds: 0 }

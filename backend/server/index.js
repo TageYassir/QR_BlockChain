@@ -51,14 +51,33 @@ function normalizeAddress(value = '') {
   return String(value || '').trim().toLowerCase();
 }
 
-async function auditEvent(req, event, caseId, detail = {}) {
+function auditWalletAllowed(address) {
+  const allowed = new Set(
+    String(process.env.AUDIT_WALLETS || '')
+      .split(',')
+      .map((wallet) => wallet.trim().toLowerCase())
+      .filter(Boolean)
+  );
+
+  return allowed.has(String(address || '').trim().toLowerCase());
+}
+
+async function recordAuditEvent({ wallet, action, claimId, evidenceId = null }) {
   await getDb().collection('securityEvents').insertOne({
-    event,
-    caseId: caseId || null,
-    wallet: req.auth?.address || null,
-    detail,
-    occurredAt: new Date(),
+    wallet: String(wallet || '').toLowerCase(),
+    action,
+    claimId: claimId || null,
+    evidenceId: evidenceId || null,
+    timestamp: new Date(),
   });
+}
+
+function requireAuditAccess(req, res) {
+  if (!auditWalletAllowed(req.auth?.address)) {
+    res.status(403).json({ ok: false, error: 'Audit access is not authorized' });
+    return false;
+  }
+  return true;
 }
 
 async function cleanupOrphanedEvidenceFiles(wallet, key) {
@@ -483,7 +502,12 @@ app.post(
       evidence.qr = await QRCode.toDataURL(evidence.qrData);
 
       await db.collection('evidences').insertOne(evidence);
-  await auditEvent(req, 'evidence_created', claimId, { evidenceId });
+      await recordAuditEvent({
+        wallet: actorAddress,
+        action: 'evidence_created',
+        claimId,
+        evidenceId,
+      });
       await db
         .collection('claims')
         .updateOne(
@@ -582,13 +606,23 @@ app.get('/api/claims/:id/integrity', authenticate, async (req, res) => {
       .toArray();
 
     const records = [
-      { photos: claim.photos || [] },
-      ...evidences.map((item) => ({ photos: item.photos || [] })),
+      { photos: claim.photos || [], evidenceId: null },
+      ...evidences.map((item) => ({
+        photos: item.photos || [],
+        evidenceId: item.evidenceId,
+      })),
     ];
     const results = [];
 
     for (const record of records) {
       for (const photo of record.photos) {
+        await recordAuditEvent({
+          wallet: req.auth.address,
+          action: 'integrity_checked',
+          claimId: claim.caseId,
+          evidenceId: record.evidenceId,
+        });
+
         if (!ObjectId.isValid(photo.id)) {
           results.push({
             imageId: photo.id || 'unknown',
@@ -725,7 +759,11 @@ app.post('/api/invitations/:caseId/respond', authenticate, async (req, res) => {
       });
     }
 
-    await auditEvent(req, `invitation_${response}`, req.params.caseId);
+    await recordAuditEvent({
+      wallet: req.auth.address,
+      action: `invitation_${response}`,
+      claimId: req.params.caseId,
+    });
 
     return res.json({ ok: true, invitationStatus: response });
   } catch (error) {
@@ -735,12 +773,7 @@ app.post('/api/invitations/:caseId/respond', authenticate, async (req, res) => {
 });
 
 app.get('/api/audit', authenticate, async (req, res) => {
-  if (!req.auth.company) {
-    return res.status(403).json({
-      ok: false,
-      error: 'Company authorization required',
-    });
-  }
+  if (!requireAuditAccess(req, res)) return;
 
   try {
     const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
@@ -755,26 +788,74 @@ app.get('/api/audit', authenticate, async (req, res) => {
         {},
         {
           projection: {
-            event: 1,
-            caseId: 1,
+            _id: 0,
             wallet: 1,
-            occurredAt: 1,
-            detail: 1,
+            action: 1,
+            claimId: 1,
+            evidenceId: 1,
+            timestamp: 1,
           },
         }
       )
-      .sort({ occurredAt: -1 })
+      .sort({ timestamp: -1 })
       .skip((page - 1) * limit)
       .limit(limit)
       .toArray();
 
     return res.json({ ok: true, events, page, limit });
   } catch (error) {
-    console.error('Load audit events failed:', error);
+    console.error('Audit list failed:', error);
     return res.status(503).json({
       ok: false,
-      error: 'Could not load audit events',
+      error: 'Could not load audit log',
     });
+  }
+});
+
+app.get('/api/audit.csv', authenticate, async (req, res) => {
+  if (!requireAuditAccess(req, res)) return;
+
+  try {
+    const events = await getDb()
+      .collection('securityEvents')
+      .find(
+        {},
+        {
+          projection: {
+            _id: 0,
+            wallet: 1,
+            action: 1,
+            claimId: 1,
+            evidenceId: 1,
+            timestamp: 1,
+          },
+        }
+      )
+      .sort({ timestamp: -1 })
+      .limit(10000)
+      .toArray();
+
+    const csvCell = (value) => {
+      let text = value == null ? '' : String(value);
+      if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+      return `"${text.replace(/"/g, '""')}"`;
+    };
+
+    const columns = ['wallet', 'action', 'claimId', 'evidenceId', 'timestamp'];
+    const lines = [
+      columns.join(','),
+      ...events.map((event) =>
+        columns.map((column) => csvCell(event[column])).join(',')
+      ),
+    ];
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="audit-log.csv"');
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.send(lines.join('\r\n'));
+  } catch (error) {
+    console.error('Audit export failed:', error);
+    return res.status(503).json({ ok: false, error: 'Could not export audit log' });
   }
 });
 
@@ -792,19 +873,28 @@ app.get('/api/claims/:id', authenticate, async (req, res) => {
       return res.status(403).json({ ok: false, error: 'Not authorized' });
     }
 
-    await auditEvent(req, 'claim_viewed', claim.caseId);
+    await recordAuditEvent({
+      wallet: req.auth.address,
+      action: 'claim_viewed',
+      claimId: claim.caseId,
+    });
 
     const evidences = await getDb()
       .collection('evidences')
       .find({ claimId: claim.caseId })
       .sort({ createdAt: 1 })
       .toArray();
+    const claimData = { ...claim };
+    delete claimData.evidences;
 
     return res.json({
       ok: true,
       claim: {
-        ...claim,
-        evidences,
+        ...claimData,
+        evidences: evidences.map((evidence) => ({
+          evidenceId: evidence.evidenceId,
+          status: evidence.status || 'accepted',
+        })),
       },
     });
   } catch (error) {
@@ -812,6 +902,38 @@ app.get('/api/claims/:id', authenticate, async (req, res) => {
     return res
       .status(503)
       .json({ ok: false, error: 'Could not read claim from MongoDB' });
+  }
+});
+
+app.get('/api/evidences/:id', authenticate, async (req, res) => {
+  try {
+    const evidence = await getDb().collection('evidences').findOne({
+      evidenceId: req.params.id,
+    });
+
+    if (!evidence) {
+      return res.status(404).json({ ok: false, error: 'Evidence not found' });
+    }
+
+    const claim = await getDb().collection('claims').findOne({
+      caseId: evidence.claimId,
+    });
+
+    if (!claim || !canViewClaim(req.auth, claim)) {
+      return res.status(403).json({ ok: false, error: 'Not authorized' });
+    }
+
+    await recordAuditEvent({
+      wallet: req.auth.address,
+      action: 'evidence_viewed',
+      claimId: claim.caseId,
+      evidenceId: evidence.evidenceId,
+    });
+
+    return res.json({ ok: true, evidence: evidenceOutput(evidence) });
+  } catch (error) {
+    console.error('Evidence view failed:', error);
+    return res.status(503).json({ ok: false, error: 'Could not load evidence' });
   }
 });
 
@@ -904,14 +1026,14 @@ app.get('/api/storage/:id', authenticate, async (req, res) => {
       'photos.id': idString,
     });
 
-    const evidence = await getDb().collection('evidences').findOne({
+    const owningEvidence = await getDb().collection('evidences').findOne({
       'photos.id': idString,
     });
 
     const owningClaim =
       claim ||
-      (evidence
-        ? await getDb().collection('claims').findOne({ caseId: evidence.claimId })
+      (owningEvidence
+        ? await getDb().collection('claims').findOne({ caseId: owningEvidence.claimId })
         : null);
 
     if (!owningClaim) {
@@ -927,8 +1049,11 @@ app.get('/api/storage/:id', authenticate, async (req, res) => {
       return res.status(404).json({ ok: false, error: 'Image not found' });
     }
 
-    await auditEvent(req, 'image_downloaded', owningClaim.caseId, {
-      imageId: id.toString(),
+    await recordAuditEvent({
+      wallet: req.auth.address,
+      action: 'image_downloaded',
+      claimId: owningClaim.caseId,
+      evidenceId: owningEvidence?.evidenceId || null,
     });
 
     res.setHeader('Content-Type', file.contentType || 'application/octet-stream');

@@ -26,6 +26,8 @@ function fileName(photo, index) {
 export default function EvidenceViewerPage({ claimId: initialClaimId = '' }) {
   const [claimId, setClaimId] = useState(initialClaimId);
   const [claim, setClaim] = useState(null);
+  const [selectedEvidence, setSelectedEvidence] = useState(null);
+  const [openingEvidence, setOpeningEvidence] = useState(false);
   const [integrity, setIntegrity] = useState(null);
   const [loading, setLoading] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -43,6 +45,7 @@ export default function EvidenceViewerPage({ claimId: initialClaimId = '' }) {
     setError('');
     setNotice('');
     setClaim(null);
+    setSelectedEvidence(null);
     setIntegrity(null);
 
     try {
@@ -94,6 +97,29 @@ export default function EvidenceViewerPage({ claimId: initialClaimId = '' }) {
     }
   }
 
+  async function openEvidence(evidenceId) {
+    setError('');
+    setSelectedEvidence(null);
+    setOpeningEvidence(true);
+
+    try {
+      const response = await privateFetch(
+        `/api/evidences/${encodeURIComponent(evidenceId)}`
+      );
+      const body = await response.json();
+
+      if (!response.ok || !body.ok) {
+        throw new Error(body.error || 'Could not open evidence');
+      }
+
+      setSelectedEvidence(body.evidence);
+    } catch (openError) {
+      setError(openError.message || 'Could not open evidence');
+    } finally {
+      setOpeningEvidence(false);
+    }
+  }
+
   async function downloadEvidenceZip() {
     if (!claim) return;
 
@@ -121,14 +147,25 @@ export default function EvidenceViewerPage({ claimId: initialClaimId = '' }) {
           recordId: claim.caseId,
           photos: claim.photos || [],
         },
-        ...(claim.evidences || []).map((item) => ({
+      ];
+
+      for (const reference of claim.evidences || []) {
+        const evidenceResponse = await privateFetch(
+          `/api/evidences/${encodeURIComponent(reference.evidenceId)}`
+        );
+        const evidenceBody = await evidenceResponse.json();
+        if (!evidenceResponse.ok || !evidenceBody.ok) {
+          throw new Error(evidenceBody.error || 'Could not load evidence for ZIP');
+        }
+        const item = evidenceBody.evidence;
+        records.push({
           recordId: item.evidenceId,
           comment: item.comment || '',
           txHash: item.txHash || '',
           createdAt: item.createdAt || null,
           photos: item.photos || [],
-        })),
-      ];
+        });
+      }
 
       for (const record of records) {
         for (let index = 0; index < record.photos.length; index += 1) {
@@ -301,14 +338,45 @@ export default function EvidenceViewerPage({ claimId: initialClaimId = '' }) {
             {renderImages(claim.photos)}
           </section>
 
-          {(claim.evidences || []).map((item) => (
-            <section key={item.evidenceId} className="border-t pt-4">
-              <h3 className="break-all font-semibold">Evidence: {item.evidenceId}</h3>
-              <p className="whitespace-pre-wrap text-sm">{item.comment}</p>
-              <ChainStatus txHash={item.txHash} chainStatus={item.chainStatus} />
-              {renderImages(item.photos)}
+          <section className="border-t pt-4">
+            <h3 className="mb-2 font-semibold">Related evidence</h3>
+            {(claim.evidences || []).length === 0 && (
+              <p className="text-sm text-gray-500">No related evidence.</p>
+            )}
+            <ul className="space-y-2">
+              {(claim.evidences || []).map((item) => (
+                <li key={item.evidenceId}>
+                  <button
+                    type="button"
+                    onClick={() => openEvidence(item.evidenceId)}
+                    className="break-all text-left text-indigo-700 underline"
+                  >
+                    Open evidence {item.evidenceId}
+                  </button>
+                  <span className="ml-2 text-sm text-gray-600">
+                    Status: {item.status || 'accepted'}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
+
+          {openingEvidence && <p>Loading evidence details...</p>}
+          {selectedEvidence && (
+            <section className="space-y-2 border-t pt-4">
+              <h3 className="break-all font-semibold">
+                Evidence: {selectedEvidence.evidenceId}
+              </h3>
+              <p className="whitespace-pre-wrap text-sm">
+                {selectedEvidence.comment || 'No comment.'}
+              </p>
+              <ChainStatus
+                txHash={selectedEvidence.txHash}
+                chainStatus={selectedEvidence.chainStatus}
+              />
+              {renderImages(selectedEvidence.photos)}
             </section>
-          ))}
+          )}
         </article>
       )}
     </main>
