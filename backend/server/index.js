@@ -514,6 +514,17 @@ app.post(
       evidence.qr = await QRCode.toDataURL(evidence.qrData);
 
       await db.collection('evidences').insertOne(evidence);
+      await db.collection('claims').updateOne(
+        { caseId: claimId },
+        {
+          $set: {
+            status: 'accepted',
+            invitationStatus: 'accepted',
+            invitationRespondedAt: new Date(),
+            updatedAt: new Date(),
+          },
+        }
+      );
       await recordAuditEvent({
         wallet: actorAddress,
         action: 'evidence_created',
