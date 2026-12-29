@@ -11,6 +11,20 @@ import EvidenceViewerPage from './EvidenceViewer/page.jsx';
 import InvitationCount from './components/InvitationCount';
 import AuditPage from './Audit/page.jsx';
 import { clearLogin } from './auth';
+import ThemeControls from './components/ThemeControls';
+
+const PAGE_TITLES = {
+  welcome: 'Overview',
+  login: 'Wallet sign-in',
+  claim: 'Create a claim',
+  history: 'My history',
+  invitations: 'Invitations',
+  'evidence-upload': 'Add evidence',
+  'evidence-viewer': 'Evidence viewer',
+  evidence: 'Evidence',
+  audit: 'Access audit',
+  global: 'Public ledger',
+};
 
 export default function App() {
   const qrClaimId = new URLSearchParams(window.location.search).get('evidence');
@@ -66,70 +80,175 @@ export default function App() {
     navigate('welcome');
   };
 
-  return (
-    <div className="min-h-screen bg-gray-50 flex flex-col font-sans text-gray-800">
-      <header className="bg-indigo-600 text-white p-4 shadow-md relative">
-        <div className="flex justify-between items-center">
-        <h1 className="text-xl font-bold cursor-pointer" onClick={() => navigate('welcome')}>ChainClaim</h1>
-        <nav className="hidden md:flex space-x-4 text-sm font-medium">
-          {userAddress && (
-            <>
-              <button onClick={() => navigate('claim')} className="hover:text-indigo-200">New Claim</button>
-              <button onClick={() => navigate('history')} className="hover:text-indigo-200">My History</button>
-              <InvitationCount onNavigate={navigate} className="hover:text-indigo-200" />
-              <button onClick={() => navigate('evidence-upload')} className="hover:text-indigo-200">Add Evidence</button>
-              <button onClick={() => navigate('audit')} className="hover:text-indigo-200">Audit Log</button>
-            </>
-          )}
+  const navItems = [
+    ...(userAddress
+      ? [
+          { page: 'claim', label: 'New claim', icon: '+' },
+          { page: 'history', label: 'My history', icon: 'H' },
+          { page: 'invitations', label: 'Invitations', icon: 'I' },
+          { page: 'evidence-upload', label: 'Add evidence', icon: 'E' },
+          { page: 'evidence-viewer', label: 'Evidence viewer', icon: 'V' },
+          { page: 'audit', label: 'Audit log', icon: 'A' },
+        ]
+      : []),
+    { page: 'global', label: 'Public ledger', icon: 'L' },
+  ];
 
-          {userAddress && (
-            <button onClick={() => navigate('evidence-viewer')} className="hover:text-indigo-200">Evidence Viewer</button>
-          )}
-          <button onClick={() => navigate('global')} className="hover:text-indigo-200">Global Ledger</button>
-          {!userAddress ? (
-            <button onClick={() => navigate('login')} className="hover:text-indigo-200">Login</button>
-          ) : (
-            <button onClick={handleLogout} className="hover:text-indigo-200">Logout</button>
-          )}
-        </nav>
+  const renderNavigation = () => (
+    <nav className="app-nav" aria-label="Main navigation">
+      <p className="nav-section-label">Workspace</p>
+
+      {navItems.map((item) => {
+        const active = currentPage === item.page;
+        const className = `nav-link${active ? ' nav-link-active' : ''}`;
+
+        if (item.page === 'invitations') {
+          return (
+            <div
+              key={item.page}
+              className="nav-link-holder"
+              data-active={active}
+            >
+              <span className="nav-icon" aria-hidden="true">
+                {item.icon}
+              </span>
+              <InvitationCount onNavigate={navigate} className={className} />
+            </div>
+          );
+        }
+
+        return (
+          <button
+            key={item.page}
+            type="button"
+            className={className}
+            aria-current={active ? 'page' : undefined}
+            onClick={() => navigate(item.page)}
+          >
+            <span className="nav-icon" aria-hidden="true">
+              {item.icon}
+            </span>
+            <span>{item.label}</span>
+          </button>
+        );
+      })}
+
+      {!userAddress && (
         <button
           type="button"
-          onClick={() => setMobileMenuOpen((prev) => !prev)}
-          className="md:hidden inline-flex items-center justify-center rounded-md border border-indigo-300 px-3 py-2 text-white"
-          aria-label="Toggle menu"
+          className={`nav-link${currentPage === 'login' ? ' nav-link-active' : ''}`}
+          aria-current={currentPage === 'login' ? 'page' : undefined}
+          onClick={() => navigate('login')}
         >
-          <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h16M4 18h16" />
-          </svg>
+          <span className="nav-icon" aria-hidden="true">→</span>
+          <span>Connect wallet</span>
         </button>
+      )}
+    </nav>
+  );
+
+  const pageTitle = PAGE_TITLES[currentPage] || 'ChainClaim';
+  const shortAddress = userAddress
+    ? `${userAddress.slice(0, 6)}…${userAddress.slice(-4)}`
+    : '';
+
+  return (
+    <div className="app-shell">
+      <aside className="app-sidebar">
+        <button
+          type="button"
+          className="brand-lockup"
+          onClick={() => navigate('welcome')}
+          aria-label="ChainClaim overview"
+        >
+          <span className="brand-mark" aria-hidden="true">C</span>
+          <span className="brand-copy">
+            <strong>ChainClaim</strong>
+            <small>Evidence workspace</small>
+          </span>
+        </button>
+
+        {renderNavigation()}
+
+        <div className="sidebar-bottom">
+          <div className="privacy-note">
+            <span className="privacy-dot" aria-hidden="true" />
+            <span>Private evidence stays access-controlled</span>
+          </div>
+
+          {userAddress ? (
+            <button
+              type="button"
+              className="sidebar-account"
+              onClick={handleLogout}
+            >
+              <span className="account-avatar" aria-hidden="true">
+                {userAddress.slice(2, 4).toUpperCase()}
+              </span>
+              <span className="account-copy">
+                <strong>Connected wallet</strong>
+                <small>{shortAddress}</small>
+              </span>
+              <span className="account-logout">Log out</span>
+            </button>
+          ) : (
+            <div className="sidebar-account account-disconnected">
+              <span className="account-avatar" aria-hidden="true">?</span>
+              <span className="account-copy">
+                <strong>Wallet not connected</strong>
+                <small>Connect to access private records</small>
+              </span>
+            </div>
+          )}
         </div>
+      </aside>
+
+      <div className="app-main">
+        <header className="app-topbar">
+          <div className="topbar-title">
+            <button
+              type="button"
+              className="mobile-menu-button"
+              onClick={() => setMobileMenuOpen((open) => !open)}
+              aria-expanded={mobileMenuOpen}
+              aria-label={mobileMenuOpen ? 'Close navigation' : 'Open navigation'}
+            >
+              <span aria-hidden="true">{mobileMenuOpen ? '×' : '☰'}</span>
+            </button>
+            <div>
+              <p className="topbar-eyebrow">ChainClaim workspace</p>
+              <h1>{pageTitle}</h1>
+            </div>
+          </div>
+
+          <div className="topbar-actions">
+            {userAddress && (
+              <span className="wallet-chip" title={userAddress}>
+                <span className="wallet-status-dot" />
+                {shortAddress}
+              </span>
+            )}
+            <ThemeControls />
+          </div>
+        </header>
 
         {mobileMenuOpen && (
-          <div className="md:hidden mt-3 rounded-lg bg-indigo-700/95 p-3 space-y-2 text-sm font-medium">
+          <div className="mobile-nav-panel">
+            {renderNavigation()}
             {userAddress && (
-              <>
-                <button onClick={() => navigate('claim')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">New Claim</button>
-                <button onClick={() => navigate('history')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">My History</button>
-                <InvitationCount onNavigate={navigate} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600" />
-                <button onClick={() => navigate('evidence-upload')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">Add Evidence</button>
-                <button onClick={() => navigate('audit')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">Audit Log</button>
-              </>
-            )}
-            {userAddress && (
-              <button onClick={() => navigate('evidence-viewer')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">Evidence Viewer</button>
-            )}
-            <button onClick={() => navigate('global')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">Global Ledger</button>
-
-            {!userAddress ? (
-              <button onClick={() => navigate('login')} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">Login</button>
-            ) : (
-              <button onClick={handleLogout} className="block w-full text-left px-3 py-2 rounded hover:bg-indigo-600">Logout</button>
+              <button
+                type="button"
+                className="nav-link mobile-logout"
+                onClick={handleLogout}
+              >
+                <span className="nav-icon" aria-hidden="true">↗</span>
+                <span>Log out</span>
+              </button>
             )}
           </div>
         )}
-      </header>
 
-      <main className="flex-grow p-4 md:p-8 flex justify-center items-start">
+        <main className="app-content">
         {currentPage === 'welcome' && <WelcomePage onNavigate={navigate} user={userAddress} />}
         {currentPage === 'login' && (
           <LoginPage
@@ -148,11 +267,13 @@ export default function App() {
         {currentPage === 'global' && <GlobalClaimsPage onNavigate={navigate} userAddress={userAddress} />}
         {currentPage === 'evidence' && <EvidencePage claimId={currentClaimId} />}
         {currentPage === 'evidence-upload' && <EvidenceUploadPage onNavigate={navigate} userAddress={userAddress} claimId={currentClaimId} />}
-      </main>
+        </main>
 
-      <footer className="bg-gray-200 text-center p-4 text-xs text-gray-500 mt-auto">
-        &copy; {new Date().getFullYear()} Supply Chain Tracking System with QR Codes.
-      </footer>
+        <footer className="app-footer">
+          <span>ChainClaim · Evidence workspace</span>
+          <span>© {new Date().getFullYear()}</span>
+        </footer>
+      </div>
     </div>
   );
 }
